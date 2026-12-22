@@ -1,0 +1,3832 @@
+import os, socket, threading, time, json, re, urllib.request, urllib.parse, asyncio, subprocess, queue, atexit, signal, hashlib, base64, secrets
+from collections import deque, OrderedDict
+from datetime import datetime, timezone, timedelta
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import pytchat
+import websockets
+from google_auth_oauthlib.flow import InstalledAppFlow
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+
+# ================= DEFAULT SETTINGS (Overridable in UI Settings -> Connections / Macros) =================
+TWITCH_CHANNEL = ""
+TWITCH_TOKEN = ""
+
+# Optional Kick Settings (Set Redirect URI in Kick Dev App to: http://localhost:8000/kick_callback)
+KICK_CHANNEL = ""
+KICK_CLIENT_ID = ""
+KICK_CLIENT_SECRET = ""
+KICK_TOKEN = ""
+
+# Bot Automation Engine: "mixitup", "streamerbot", or "streamelements" (StreamElements / Streamlabs / !commands)
+BOT_PLATFORM = "mixitup"
+MIU_API_BASE = "http" + chr(58) + chr(47) + chr(47) + "localhost" + chr(58) + "8911" + chr(47) + "api" + chr(47) + "v2"
+SB_API_BASE = "http" + chr(58) + chr(47) + chr(47) + "127.0.0.1" + chr(58) + "7474"
+
+IGNORED_USERS = []
+BOT_USERS = ["nightbot", "streamelements", "streamlabs", "moobot", "fossabot", "mixitup", "wizebot", "kickbot", "botrix"]
+BOT_FADE_SECONDS = 8
+
+QUICK_MACROS = [
+    {"label": "Discord", "text": "!discord"},
+    {"label": "Socials", "text": "!socials"},
+    {"label": "Rules", "text": "!rules"},
+    {"label": "Lurk", "text": "!lurk"},
+    {"label": "Commands", "text": "!commands"}
+]
+REWARD_TO_MIU_COMMAND = {}
+ALERT_TO_MIU_COMMAND = {
+    "SUPER CHAT": "",
+    "GIFT": "",
+    "STICKER": "",
+    "MEMBER": "",
+    "GIFT MEMBER": "",
+    "FOLLOW": "",
+    "SUB": "",
+    "GIFT SUB": "",
+    "RESUB": "",
+    "BITS": "",
+    "KICKS": "",
+    "RAID": "NONE"
+}
+# =========================================================================================================
+
+_S = chr(47)
+_C = chr(58)
+_D = chr(46)
+_HTTPS = "https" + _C + _S + _S
+_WSS = "wss" + _C + _S + _S
+
+SCOPES = [_HTTPS + "www" + _D + "googleapis" + _D + "com" + _S + "auth" + _S + "youtube" + _D + "force-ssl"]
+TW_ID_HOST = "id" + _D + "twitch" + _D + "tv"
+TW_API_HOST = "api" + _D + "twitch" + _D + "tv"
+TW_WS_HOST = "eventsub" + _D + "wss" + _D + "twitch" + _D + "tv"
+KICK_ID_HOST = "id" + _D + "kick" + _D + "com"
+KICK_API_HOST = "api" + _D + "kick" + _D + "com"
+KICK_WEB_HOST = "kick" + _D + "com"
+KICK_REDIRECT_URI = "http" + _C + _S + _S + "localhost" + _C + "8000" + _S + "kick_callback"
+KICK_SCOPES = "user:read channel:read channel:write chat:write events:subscribe moderation:ban kicks:read channel:rewards:read"
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
+SECRET_FILE = os.path.join(BASE_DIR, "client_secret.json")
+TOKEN_FILE = os.path.join(BASE_DIR, "token.json")
+KICK_TOKEN_FILE = os.path.join(BASE_DIR, "kick_token.json")
+ACTIVITY_FILE = os.path.join(BASE_DIR, "activity_history.json")
+SYSTEM_SENDERS = {"Token Error", "API Error", "Error", "YouTube Send Error", "YouTube Mod Error", "Kick Error", "Duplicate Stream", "YouTube Auto-Find", "Raid", "Twitch Command", "Kick Command"}
+
+runtime_cfg = {
+    "twitch_channel": TWITCH_CHANNEL.strip().lower(),
+    "twitch_token": TWITCH_TOKEN.replace("oauth:", "").strip(),
+    "kick_channel": KICK_CHANNEL.strip().lower(),
+    "kick_client_id": KICK_CLIENT_ID.strip(),
+    "kick_client_secret": KICK_CLIENT_SECRET.strip(),
+    "bot_platform": str(BOT_PLATFORM or "mixitup").strip().lower(),
+    "ignored_users": [u.strip().lower().lstrip("@") for u in IGNORED_USERS if u.strip()],
+    "bot_users": [b.strip().lower().lstrip("@") for b in BOT_USERS if b.strip()],
+    "macros": [dict(m) for m in QUICK_MACROS],
+    "yt1_vid": "",
+    "yt2_vid": ""
+}
+
+def load_runtime_config():
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if "twitch_channel" in data:
+                    runtime_cfg["twitch_channel"] = str(data["twitch_channel"]).strip().lower()
+                if "twitch_token" in data:
+                    runtime_cfg["twitch_token"] = str(data["twitch_token"]).replace("oauth:", "").strip()
+                if "kick_channel" in data:
+                    runtime_cfg["kick_channel"] = str(data["kick_channel"]).strip().lower()
+                if "kick_client_id" in data:
+                    runtime_cfg["kick_client_id"] = str(data["kick_client_id"]).strip()
+                if "kick_client_secret" in data:
+                    runtime_cfg["kick_client_secret"] = str(data["kick_client_secret"]).strip()
+                if "bot_platform" in data:
+                    bp = str(data["bot_platform"]).strip().lower()
+                    runtime_cfg["bot_platform"] = "streamelements" if bp == "none" else bp
+                if isinstance(data.get("ignored_users"), list):
+                    runtime_cfg["ignored_users"] = [str(u).strip().lower().lstrip("@") for u in data["ignored_users"] if str(u).strip()]
+                if isinstance(data.get("bot_users"), list):
+                    runtime_cfg["bot_users"] = [str(b).strip().lower().lstrip("@") for b in data["bot_users"] if str(b).strip()]
+                if isinstance(data.get("macros"), list):
+                    runtime_cfg["macros"] = [{"label": str(m.get("label", "")).strip(), "text": str(m.get("text", "")).strip()} for m in data["macros"] if str(m.get("label", "")).strip() and str(m.get("text", "")).strip()]
+                if "yt1_vid" in data:
+                    runtime_cfg["yt1_vid"] = str(data["yt1_vid"]).strip()
+                if "yt2_vid" in data:
+                    runtime_cfg["yt2_vid"] = str(data["yt2_vid"]).strip()
+        except Exception:
+            pass
+
+def save_runtime_config():
+    try:
+        os.makedirs(BASE_DIR, exist_ok=True)
+        tmp = CONFIG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(runtime_cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CONFIG_FILE)
+    except Exception:
+        pass
+
+load_runtime_config()
+
+_id_lock = threading.Lock()
+_last_id = 0
+
+def next_id():
+    global _last_id
+    with _id_lock:
+        now_ms = int(time.time() * 1000)
+        if now_ms <= _last_id:
+            now_ms = _last_id + 1
+        _last_id = now_ms
+        return now_ms
+
+def load_activities():
+    if os.path.exists(ACTIVITY_FILE):
+        try:
+            with open(ACTIVITY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    cleaned = data[-200:]
+                    seen_ids = set()
+                    for item in cleaned:
+                        raw_id = int(item.get("id", 0))
+                        if raw_id > 9007199254740991:
+                            raw_id = raw_id // 1000000
+                        if raw_id <= 0:
+                            raw_id = int(time.time() * 1000)
+                        while raw_id in seen_ids:
+                            raw_id += 1
+                        seen_ids.add(raw_id)
+                        item["id"] = raw_id
+                    return cleaned
+        except Exception:
+            pass
+    return []
+
+def save_activities(act_list):
+    try:
+        os.makedirs(BASE_DIR, exist_ok=True)
+        tmp_file = ACTIVITY_FILE + ".tmp"
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump([a for a in act_list if a.get("persist", True)][-200:], f, ensure_ascii=False, indent=2)
+        os.replace(tmp_file, ACTIVITY_FILE)
+    except Exception:
+        pass
+
+def _on_exit(*_args):
+    with lock:
+        save_activities(activities)
+
+atexit.register(_on_exit)
+try:
+    signal.signal(signal.SIGTERM, lambda s, f: (_on_exit(), os._exit(0)))
+except Exception:
+    pass
+
+messages, activities, deleted_ids = [], load_activities(), []
+state_rev = 1
+act_reset_id = 0
+tts_enabled = False
+tts_volume = 100
+tts_queue = queue.Queue()
+chat_modes = {"slow": False, "emote": False, "sub": False, "shield": False}
+yt_ban_ids = OrderedDict()
+user_info_cache = OrderedDict()
+twitch_badge_map = {}
+third_party_emotes = {}
+yt_member_emotes = {}
+picker_emotes = []
+session_raiders = set()
+active_viewers = {"TW": OrderedDict(), "YT1": OrderedDict(), "YT2": OrderedDict(), "KICK": OrderedDict()}
+
+lock = threading.Lock()
+irc_lock = threading.Lock()
+yt_lock = threading.Lock()
+kick_lock = threading.Lock()
+kick_pkce = {"verifier": "", "state": ""}
+
+active_yt = {
+    "yt1": {"vid": None, "chat_id": None, "title": "", "connected": False, "started_at": None, "seen": deque(maxlen=2500)},
+    "yt2": {"vid": None, "chat_id": None, "title": "", "connected": False, "started_at": None, "seen": deque(maxlen=2500)}
+}
+kick_state = {
+    "slug": runtime_cfg["kick_channel"],
+    "client_id": runtime_cfg["kick_client_id"],
+    "client_secret": runtime_cfg["kick_client_secret"],
+    "token": KICK_TOKEN.replace("Bearer ", "").strip(),
+    "refresh_token": "",
+    "expires_at": 0,
+    "broadcaster_id": None,
+    "chatroom_id": None,
+    "live": False,
+    "viewers": None,
+    "started_at": None,
+    "title": "",
+    "seen": deque(maxlen=2500)
+}
+twitch_sock, yt_creds, _yt_service = None, None, None
+tw_auth = {"client_id": None, "user_id": None, "scopes": [], "token": runtime_cfg["twitch_token"]}
+
+def _iso_to_epoch(iso_str):
+    if not iso_str:
+        return None
+    try:
+        s = str(iso_str).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        elif " " in s and "+" not in s and "T" not in s:
+            s = s.replace(" ", "T") + "+00:00"
+        return int(datetime.fromisoformat(s).timestamp())
+    except Exception:
+        return None
+
+def track_viewer(platform, username, login="", user_id="", roles=None):
+    plat = str(platform or "").upper()
+    if plat not in active_viewers:
+        return
+    clean_login = (login or username or "").strip().lower().lstrip("@")
+    disp = (username or login or "").strip()
+    if not clean_login or not disp:
+        return
+    if clean_login in runtime_cfg["ignored_users"] or clean_login in runtime_cfg["bot_users"]:
+        return
+    if "host" in (roles or []):
+        return
+    if plat == "TW" and clean_login == runtime_cfg["twitch_channel"]:
+        return
+    if plat == "KICK" and kick_state["slug"] and clean_login == kick_state["slug"]:
+        return
+    with lock:
+        bucket = active_viewers[plat]
+        bucket[clean_login] = {
+            "user": disp,
+            "login": clean_login,
+            "user_id": str(user_id or ""),
+            "roles": list(roles or []),
+            "ts": time.time()
+        }
+        bucket.move_to_end(clean_login)
+        while len(bucket) > 250:
+            bucket.popitem(last=False)
+
+def remove_viewer(platform, login="", user_id=""):
+    plat = str(platform or "").upper()
+    if plat not in active_viewers:
+        return
+    clean_login = (login or "").strip().lower().lstrip("@")
+    uid = str(user_id or "")
+    with lock:
+        bucket = active_viewers[plat]
+        if clean_login and clean_login in bucket:
+            del bucket[clean_login]
+        if uid:
+            for k in [k for k, v in bucket.items() if v.get("user_id") == uid]:
+                del bucket[k]
+
+def get_viewer_roster():
+    now = time.time()
+    out = {}
+    with lock:
+        for plat, bucket in active_viewers.items():
+            stale = [k for k, v in bucket.items() if now - v.get("ts", 0) > 2700]
+            for k in stale:
+                del bucket[k]
+            out[plat] = [
+                {"user": v["user"], "login": v["login"], "user_id": v["user_id"], "roles": v["roles"]}
+                for v in reversed(list(bucket.values()))
+            ]
+    return out
+def send_twitch_irc(raw_line):
+    with irc_lock:
+        sock = twitch_sock
+        if not sock:
+            return False
+        try:
+            sock.sendall(raw_line.encode("utf-8"))
+            return True
+        except Exception:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            return False
+
+def load_twitch_badges():
+    uid = tw_auth.get("user_id")
+    if not uid:
+        return
+    new_badges = {}
+    for ep, params in [("chat/badges/global", None), ("chat/badges", {"broadcaster_id": uid})]:
+        res = twitch_helix("GET", ep, params, return_json=True, silent=True)
+        if res and "data" in res:
+            for bset in res["data"]:
+                sid = bset.get("set_id", "")
+                for ver in bset.get("versions", []):
+                    vid = ver.get("id", "")
+                    img = ver.get("image_url_1x") or ver.get("image_url_2x")
+                    if sid and vid and img:
+                        new_badges[f"{sid}/{vid}"] = {"url": img, "title": ver.get("title", sid)}
+    with lock:
+        twitch_badge_map.clear()
+        twitch_badge_map.update(new_badges)
+
+YOUTUBE_BUILTIN_EMOTES = [
+    ("😂", "Reactions"), ("❤️", "Reactions"), ("🔥", "Reactions"), ("👏", "Reactions"),
+    ("😭", "Reactions"), ("🤯", "Reactions"), ("😎", "Reactions"), ("🫡", "Reactions"),
+    ("💀", "Reactions"), ("🥳", "Reactions"), ("👀", "Reactions"), ("💯", "Reactions"),
+    ("🎮", "Gaming & Hype"), ("🚀", "Gaming & Hype"), ("👑", "Gaming & Hype"), ("⚡", "Gaming & Hype"),
+    ("🎉", "Gaming & Hype"), ("🙌", "Gaming & Hype"), ("💎", "Gaming & Hype"), ("🤝", "Gaming & Hype")
+]
+
+def load_third_party_emotes():
+    uid = tw_auth.get("user_id")
+    plist, seen, new_map = [], set(), {}
+    def add_pick(code, url, src, sub="General", insert_str="", glyph=""):
+        key = f"{src}:{sub}:{code}"
+        if code and (url or glyph) and key not in seen:
+            seen.add(key)
+            plist.append({"code": code, "url": url, "glyph": glyph, "src": src, "sub": sub, "ins": insert_str or code})
+    if uid:
+        res_ch = twitch_helix("GET", "chat/emotes", {"broadcaster_id": uid}, return_json=True, silent=True)
+        if res_ch and "data" in res_ch:
+            for e in res_ch["data"]:
+                code, u = e.get("name"), e.get("images", {}).get("url_1x")
+                etype = str(e.get("emote_type") or "").lower()
+                if etype == "follower":
+                    sub = "Follower"
+                elif etype == "bitstier":
+                    sub = "Bits Tier"
+                elif etype in ("subscriptions", "sub"):
+                    sub = "Subscriber"
+                else:
+                    sub = "Channel / Special"
+                add_pick(code, u, "Twitch", sub)
+        res_gl = twitch_helix("GET", "chat/emotes/global", None, return_json=True, silent=True)
+        if res_gl and "data" in res_gl:
+            for e in res_gl["data"]:
+                code, u = e.get("name"), e.get("images", {}).get("url_1x")
+                add_pick(code, u, "Twitch", "Global Twitch")
+    if kick_state.get("slug"):
+        try:
+            k_url = _HTTPS + KICK_WEB_HOST + _S + "emotes" + _S + urllib.parse.quote(kick_state["slug"])
+            k_req = urllib.request.Request(k_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"})
+            with urllib.request.urlopen(k_req, timeout=5) as resp:
+                kdata = json.loads(resp.read().decode("utf-8"))
+            groups = kdata if isinstance(kdata, list) else (kdata.get("data") or [])
+            for grp in groups:
+                gname = str(grp.get("name") or "").strip()
+                sub = "Channel Emotes" if (gname.lower() == kick_state["slug"] or grp.get("user_id")) else (gname or "Kick Global")
+                for e in (grp.get("emotes") or []):
+                    eid, ename = e.get("id"), e.get("name")
+                    if eid and ename:
+                        eu = _HTTPS + "files" + _D + "kick" + _D + "com" + _S + "emotes" + _S + str(eid) + _S + "fullsize"
+                        add_pick(ename, eu, "Kick", sub, f"[emote:{eid}:{ename}]")
+        except Exception:
+            pass
+    with lock:
+        yt_mem_snap = dict(yt_member_emotes)
+    for ycode, yurl in yt_mem_snap.items():
+        add_pick(ycode, yurl, "YouTube", "Channel Member Emotes", ycode)
+    for yt_emo, yt_sub in YOUTUBE_BUILTIN_EMOTES:
+        add_pick(yt_emo, "", "YouTube", yt_sub, yt_emo, glyph=yt_emo)
+    stv_sets = [("Global Set", _HTTPS + "7tv" + _D + "io" + _S + "v3" + _S + "emote-sets" + _S + "global")]
+    if kick_state.get("broadcaster_id"):
+        stv_sets.insert(0, ("Kick Channel", _HTTPS + "7tv" + _D + "io" + _S + "v3" + _S + "users" + _S + "kick" + _S + str(kick_state["broadcaster_id"])))
+    if uid:
+        stv_sets.insert(0, ("Twitch Channel", _HTTPS + "7tv" + _D + "io" + _S + "v3" + _S + "users" + _S + "twitch" + _S + str(uid)))
+    for sub_lbl, url in stv_sets:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                elist = data.get("emotes") or data.get("emote_set", {}).get("emotes") or []
+                for e in elist:
+                    name, eid = e.get("name"), e.get("id")
+                    if name and eid:
+                        u = _HTTPS + "cdn" + _D + "7tv" + _D + "app" + _S + "emote" + _S + str(eid) + _S + "1x" + _D + "webp"
+                        new_map[name] = u
+                        add_pick(name, u, "7TV", sub_lbl)
+        except Exception:
+            pass
+    bttv_sets = [("Global Set", _HTTPS + "api" + _D + "betterttv" + _D + "net" + _S + "3" + _S + "cached" + _S + "emotes" + _S + "global")]
+    if uid:
+        bttv_sets.insert(0, ("Channel Set", _HTTPS + "api" + _D + "betterttv" + _D + "net" + _S + "3" + _S + "cached" + _S + "users" + _S + "twitch" + _S + str(uid)))
+    for sub_lbl, url in bttv_sets:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                elist = data if isinstance(data, list) else (data.get("channelEmotes", []) + data.get("sharedEmotes", []))
+                for e in elist:
+                    code, eid = e.get("code"), e.get("id")
+                    if code and eid:
+                        u = _HTTPS + "cdn" + _D + "betterttv" + _D + "net" + _S + "emote" + _S + str(eid) + _S + "1x"
+                        new_map[code] = u
+                        add_pick(code, u, "BTTV", sub_lbl)
+        except Exception:
+            pass
+    ffz_sets = [("Global Set", _HTTPS + "api" + _D + "frankerfacez" + _D + "com" + _S + "v1" + _S + "set" + _S + "global")]
+    if uid:
+        ffz_sets.insert(0, ("Channel Set", _HTTPS + "api" + _D + "frankerfacez" + _D + "com" + _S + "v1" + _S + "room" + _S + "id" + _S + str(uid)))
+    for sub_lbl, url in ffz_sets:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                for s in data.get("sets", {}).values():
+                    for e in s.get("emoticons", []):
+                        name, urls = e.get("name"), e.get("urls", {})
+                        u = urls.get("1") or urls.get("2")
+                        if name and u:
+                            full_u = ("https" + _C + u) if u.startswith(_S + _S) else u
+                            new_map[name] = full_u
+                            add_pick(name, full_u, "FFZ", sub_lbl)
+        except Exception:
+            pass
+    with lock:
+        third_party_emotes.clear()
+        third_party_emotes.update(new_map)
+        picker_emotes[:] = plist
+
+def init_twitch_api():
+    tw_auth["token"] = runtime_cfg["twitch_token"]
+    if not tw_auth["token"]:
+        tw_auth["client_id"] = None
+        tw_auth["user_id"] = None
+        tw_auth["scopes"] = []
+        return
+    try:
+        req = urllib.request.Request(_HTTPS + TW_ID_HOST + _S + "oauth2" + _S + "validate")
+        req.add_header("Authorization", f"OAuth {tw_auth['token']}")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            tw_auth["client_id"] = data.get("client_id")
+            tw_auth["user_id"] = data.get("user_id")
+            tw_auth["scopes"] = data.get("scopes") or []
+        threading.Thread(target=load_twitch_badges, daemon=True).start()
+        threading.Thread(target=load_third_party_emotes, daemon=True).start()
+    except Exception as e:
+        add_msg("TW", "#9147ff", "Token Error", f"Could not validate Twitch token: {e}", is_system=True)
+
+def twitch_helix(method, endpoint, params=None, body=None, return_json=False, silent=False):
+    if not tw_auth["client_id"] or not tw_auth["user_id"]:
+        return None if return_json else False
+    url = _HTTPS + TW_API_HOST + _S + "helix" + _S + endpoint + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8") if body else None, method=method)
+    req.add_header("Authorization", f"Bearer {tw_auth['token']}")
+    req.add_header("Client-Id", tw_auth["client_id"])
+    if body:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            raw = resp.read().decode("utf-8")
+            return (json.loads(raw) if raw else {}) if return_json else True
+    except urllib.error.HTTPError as e:
+        err_msg = e.read().decode("utf-8", errors="ignore")
+        if not silent:
+            add_msg("TW", "#9147ff", "API Error", f"{endpoint} ({e.code}): {err_msg or e.reason}", is_system=True)
+        return None if return_json else False
+    except Exception as e:
+        if not silent:
+            add_msg("TW", "#9147ff", "API Error", f"{endpoint}: {e}", is_system=True)
+        return None if return_json else False
+
+def load_kick_creds():
+    kick_state["slug"] = runtime_cfg["kick_channel"]
+    kick_state["client_id"] = runtime_cfg["kick_client_id"]
+    kick_state["client_secret"] = runtime_cfg["kick_client_secret"]
+    if os.path.exists(KICK_TOKEN_FILE):
+        try:
+            with open(KICK_TOKEN_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                if data.get("access_token"):
+                    kick_state["token"] = data["access_token"].replace("Bearer ", "").strip()
+                if data.get("refresh_token"):
+                    kick_state["refresh_token"] = data["refresh_token"].strip()
+                if data.get("expires_at"):
+                    kick_state["expires_at"] = float(data["expires_at"])
+        except Exception:
+            pass
+    if kick_state.get("refresh_token") and kick_state.get("expires_at", 0) < time.time() + 120:
+        refresh_kick_token()
+
+def save_kick_creds(tok_data):
+    try:
+        os.makedirs(BASE_DIR, exist_ok=True)
+        access = str(tok_data.get("access_token") or kick_state.get("token") or "").replace("Bearer ", "").strip()
+        refresh = str(tok_data.get("refresh_token") or kick_state.get("refresh_token") or "").strip()
+        exp_in = int(tok_data.get("expires_in") or 7200)
+        exp_at = time.time() + max(exp_in - 60, 60)
+        kick_state["token"] = access
+        kick_state["refresh_token"] = refresh
+        kick_state["expires_at"] = exp_at
+        tmp = KICK_TOKEN_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"access_token": access, "refresh_token": refresh, "expires_at": exp_at}, f, indent=2)
+        os.replace(tmp, KICK_TOKEN_FILE)
+    except Exception:
+        pass
+
+def refresh_kick_token():
+    cid = kick_state.get("client_id", "")
+    csec = kick_state.get("client_secret", "")
+    rtok = kick_state.get("refresh_token", "")
+    if not (cid and csec and rtok):
+        return False
+    with kick_lock:
+        try:
+            form = urllib.parse.urlencode({
+                "grant_type": "refresh_token",
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": rtok
+            }).encode("utf-8")
+            req = urllib.request.Request(_HTTPS + KICK_ID_HOST + _S + "oauth" + _S + "token", data=form, method="POST")
+            req.add_header("Content-Type", "application/x-www-form-urlencoded")
+            req.add_header("Accept", "application/json")
+            req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                tok_data = json.loads(resp.read().decode("utf-8"))
+            if tok_data.get("access_token"):
+                save_kick_creds(tok_data)
+                return True
+        except Exception as e:
+            add_msg("KICK", "#53fc18", "Kick Error", f"Token refresh failed (visit http://localhost:8000/kick_auth): {e}", is_system=True)
+    return False
+
+def build_kick_auth_url():
+    cid = kick_state.get("client_id", "")
+    if not cid:
+        return None
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    state = secrets.token_urlsafe(24)
+    kick_pkce["verifier"] = verifier
+    kick_pkce["state"] = state
+    qs = urllib.parse.urlencode({
+        "response_type": "code",
+        "client_id": cid,
+        "redirect_uri": KICK_REDIRECT_URI,
+        "scope": KICK_SCOPES,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": state
+    })
+    return _HTTPS + KICK_ID_HOST + _S + "oauth" + _S + "authorize?" + qs
+
+def exchange_kick_code(code, state):
+    if not code or not kick_pkce.get("verifier"):
+        return False, "Missing authorization code or PKCE session. Start from /kick_auth."
+    if state and kick_pkce.get("state") and state != kick_pkce["state"]:
+        return False, "State mismatch—please try /kick_auth again."
+    try:
+        form = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "client_id": kick_state["client_id"],
+            "client_secret": kick_state["client_secret"],
+            "redirect_uri": KICK_REDIRECT_URI,
+            "code": code,
+            "code_verifier": kick_pkce["verifier"]
+        }).encode("utf-8")
+        req = urllib.request.Request(_HTTPS + KICK_ID_HOST + _S + "oauth" + _S + "token", data=form, method="POST")
+        req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        req.add_header("Accept", "application/json")
+        req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            tok_data = json.loads(resp.read().decode("utf-8"))
+        if tok_data.get("access_token"):
+            save_kick_creds(tok_data)
+            threading.Thread(target=refresh_kick_channel_info, daemon=True).start()
+            return True, "Kick connected and kick_token.json saved!"
+        return False, f"Unexpected Kick response: {tok_data}"
+    except urllib.error.HTTPError as e:
+        return False, f"Kick token exchange error ({e.code}): {e.read().decode('utf-8', errors='ignore')}"
+    except Exception as e:
+        return False, f"Kick token exchange failed: {e}"
+
+def kick_api(method, endpoint, params=None, body=None, return_json=False, silent=False, _retried=False):
+    if kick_state.get("refresh_token") and kick_state.get("expires_at", 0) < time.time() + 60:
+        refresh_kick_token()
+    tok = kick_state.get("token", "")
+    if not tok:
+        return None if return_json else False
+    url = _HTTPS + KICK_API_HOST + _S + "public" + _S + "v1" + _S + endpoint.lstrip("/") + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8") if body else None, method=method)
+    req.add_header("Authorization", f"Bearer {tok}")
+    req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    if body:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            raw = resp.read().decode("utf-8")
+            return (json.loads(raw) if raw else {}) if return_json else True
+    except urllib.error.HTTPError as e:
+        if e.code == 401 and not _retried and refresh_kick_token():
+            return kick_api(method, endpoint, params=params, body=body, return_json=return_json, silent=silent, _retried=True)
+        err_msg = e.read().decode("utf-8", errors="ignore")
+        if not silent:
+            add_msg("KICK", "#53fc18", "Kick Error", f"{endpoint} ({e.code}): {err_msg or e.reason}", is_system=True)
+        return None if return_json else False
+    except Exception as e:
+        if not silent:
+            add_msg("KICK", "#53fc18", "Kick Error", f"{endpoint}: {e}", is_system=True)
+        return None if return_json else False
+def fetch_kick_rewards():
+    out = []
+    seen = set()
+    def add_rew(title, cost, color):
+        t = str(title or "").strip()
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            out.append({"platform": "KICK", "title": t, "cost": cost or 0, "color": color or "#53fc18"})
+    if kick_state.get("token"):
+        for ep, params in [("channels/rewards", None), ("channels/rewards", {"broadcaster_user_id": kick_state["broadcaster_id"]} if kick_state.get("broadcaster_id") else None), ("rewards", None)]:
+            if ep == "channels/rewards" and params is None and out:
+                continue
+            kres = kick_api("GET", ep, params=params, return_json=True, silent=True)
+            for kr in ((kres or {}).get("data") or []):
+                if kr.get("is_enabled", True):
+                    add_rew(kr.get("title"), kr.get("cost"), kr.get("background_color"))
+            if out:
+                break
+    if not out and kick_state.get("slug"):
+        try:
+            url = _HTTPS + KICK_WEB_HOST + _S + "api" + _S + "v2" + _S + "channels" + _S + urllib.parse.quote(kick_state["slug"])
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for kr in (data.get("channel_points") or data.get("rewards") or []):
+                if isinstance(kr, dict) and kr.get("is_enabled", True):
+                    add_rew(kr.get("title"), kr.get("cost"), kr.get("background_color"))
+        except Exception:
+            pass
+    return sorted(out, key=lambda x: int(x["cost"]) if str(x["cost"]).isdigit() else 0)
+
+def refresh_kick_channel_info():
+    slug = kick_state.get("slug", "")
+    if not slug:
+        kick_state["live"] = False
+        kick_state["viewers"] = None
+        kick_state["started_at"] = None
+        kick_state["title"] = ""
+        return
+    try:
+        url = _HTTPS + KICK_WEB_HOST + _S + "api" + _S + "v2" + _S + "channels" + _S + urllib.parse.quote(slug)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict):
+            if data.get("id"):
+                kick_state["broadcaster_id"] = data["id"]
+            cr = data.get("chatroom") or {}
+            if cr.get("id"):
+                kick_state["chatroom_id"] = cr["id"]
+            ls = data.get("livestream")
+            if isinstance(ls, dict) and ls.get("is_live"):
+                kick_state["live"] = True
+                kick_state["viewers"] = int(ls.get("viewer_count") or 0)
+                kick_state["title"] = ls.get("session_title") or ""
+                kick_state["started_at"] = _iso_to_epoch(ls.get("created_at") or ls.get("start_time"))
+            else:
+                kick_state["live"] = False
+                kick_state["viewers"] = None
+                kick_state["started_at"] = None
+                kick_state["title"] = ""
+    except Exception:
+        if kick_state.get("token"):
+            res = kick_api("GET", "channels", {"slug": slug}, return_json=True, silent=True)
+            items = (res or {}).get("data") or []
+            if items:
+                ch = items[0]
+                kick_state["broadcaster_id"] = ch.get("broadcaster_user_id") or kick_state["broadcaster_id"]
+                st = ch.get("stream") or {}
+                if st.get("is_live"):
+                    kick_state["live"] = True
+                    kick_state["viewers"] = int(st.get("viewer_count") or 0)
+                    kick_state["title"] = ch.get("stream_title") or ""
+                    kick_state["started_at"] = _iso_to_epoch(st.get("started_at"))
+                else:
+                    kick_state["live"] = False
+                    kick_state["viewers"] = None
+                    kick_state["started_at"] = None
+
+def kick_worker():
+    last_slug = ""
+    while True:
+        slug = kick_state.get("slug", "")
+        if not slug:
+            time.sleep(60)
+            continue
+        if slug != last_slug:
+            last_slug = slug
+            refresh_kick_channel_info()
+            threading.Thread(target=load_third_party_emotes, daemon=True).start()
+        else:
+            refresh_kick_channel_info()
+        time.sleep(20)
+
+def parse_kick_roles(sender_obj):
+    if not isinstance(sender_obj, dict):
+        return []
+    roles = []
+    ident = sender_obj.get("identity") or {}
+    badges = ident.get("badges") or sender_obj.get("badges") or []
+    for b in badges:
+        btype = str(b.get("type", "")).lower() if isinstance(b, dict) else str(b).lower()
+        if btype in ("broadcaster", "owner") and "host" not in roles:
+            roles.append("host")
+        elif btype in ("moderator", "mod") and "mod" not in roles:
+            roles.append("mod")
+        elif btype in ("vip", "og") and "vip" not in roles:
+            roles.append("vip")
+        elif btype in ("subscriber", "sub", "founder", "gifted") and "sub" not in roles:
+            roles.append("sub")
+    return roles
+
+def process_kick_event(ev_type, payload):
+    et = str(ev_type or "").lower()
+    data = payload.get("data", payload) if isinstance(payload, dict) else {}
+    if not isinstance(data, dict):
+        return
+    if "chat.message.sent" in et or et == "chat":
+        mid = str(data.get("message_id") or data.get("id") or "")
+        if mid and mid in kick_state["seen"]:
+            return
+        if mid:
+            kick_state["seen"].append(mid)
+        sender = data.get("sender") or data.get("user") or {}
+        uname = sender.get("username") or sender.get("display_name") or data.get("username") or "Viewer"
+        slug = sender.get("slug") or uname.lower()
+        uid = str(sender.get("user_id") or sender.get("id") or "")
+        ident = sender.get("identity") or {}
+        ncolor = ident.get("username_color") or sender.get("color") or "#53fc18"
+        content = str(data.get("content") or data.get("message") or "")
+        roles = parse_kick_roles(sender)
+        rep = data.get("replies_to") or {}
+        rep_u = (rep.get("sender") or {}).get("username", "") if isinstance(rep, dict) else ""
+        rep_t = rep.get("content", "") if isinstance(rep, dict) else ""
+        add_msg("KICK", "#53fc18", uname, content, mid, uid, roles, ncolor, login=slug, reply_user=rep_u, reply_text=rep_t)
+    elif "channel.followed" in et or et == "follow":
+        follower = data.get("follower") or data.get("user") or {}
+        uname = follower.get("username") or data.get("username") or "Someone"
+        add_activity("KICK", uname, "FOLLOW", "followed on Kick!", "#16a34a")
+    elif "channel.subscription.new" in et or et == "sub":
+        sub_u = data.get("subscriber") or data.get("user") or {}
+        uname = sub_u.get("username") or data.get("username") or "Someone"
+        add_activity("KICK", uname, "SUB", "subscribed on Kick!", "#15803d")
+    elif "channel.subscription.renewal" in et or et == "resub":
+        sub_u = data.get("subscriber") or data.get("user") or {}
+        uname = sub_u.get("username") or data.get("username") or "Someone"
+        mos = data.get("duration") or data.get("months") or 1
+        add_activity("KICK", uname, "RESUB", f"resubscribed on Kick ({mos} mo)!", "#15803d")
+    elif "channel.subscription.gifts" in et or et == "giftsub":
+        gifter = data.get("gifter") or data.get("user") or {}
+        uname = "Anonymous" if data.get("is_anonymous") else (gifter.get("username") or data.get("username") or "Someone")
+        giftees = data.get("giftees") or []
+        cnt = len(giftees) if isinstance(giftees, list) and giftees else int(data.get("quantity") or data.get("total") or 1)
+        add_activity("KICK", uname, "GIFT SUB", f"gifted {cnt} Kick sub(s)!", "#db2777")
+    elif "kicks.gifted" in et or et == "kicks":
+        sender = data.get("sender") or data.get("user") or {}
+        uname = sender.get("username") or data.get("username") or "Someone"
+        gift = data.get("gift") or {}
+        amt = gift.get("amount") or data.get("amount") or 0
+        gname = gift.get("name") or "Kicks"
+        msg = data.get("message") or ""
+        add_activity("KICK", uname, f"{amt} KICKS", f"sent {gname}" + (f": {msg}" if msg else "!"), "#65a30d", raw_msg=msg)
+    elif "channel.reward.redemption" in et or et == "reward":
+        redeemer = data.get("redeemer") or data.get("user") or {}
+        uname = redeemer.get("username") or data.get("username") or "Viewer"
+        rew = data.get("reward") or {}
+        r_title = rew.get("title") or data.get("reward_title") or "Kick Reward"
+        u_in = data.get("user_input") or ""
+        add_activity("KICK", uname, "CHANNEL POINT", f"used {r_title}" + (f": {u_in}" if u_in else ""), "#65a30d", reward_title=r_title, raw_msg=u_in)
+    elif "livestream.status.updated" in et:
+        is_live = bool(data.get("is_live"))
+        kick_state["live"] = is_live
+        if is_live:
+            kick_state["started_at"] = _iso_to_epoch(data.get("started_at")) or int(time.time())
+        else:
+            kick_state["started_at"] = None
+            kick_state["viewers"] = None
+
+def lookup_twitch_user(login_or_name):
+    clean = login_or_name.lstrip("@").strip().lower()
+    if not clean:
+        return None
+    res = twitch_helix("GET", "users", {"login": clean}, return_json=True, silent=True)
+    data = res.get("data", []) if res else []
+    return data[0] if data else None
+
+def get_user_profile_card(platform, login, user_id):
+    clean_login = (login or "").lstrip("@").strip().lower()
+    cache_key = f"{platform}:{user_id or clean_login}"
+    now = time.time()
+    with lock:
+        cached = user_info_cache.get(cache_key)
+        if cached and (now - cached["ts"] < 300):
+            user_info_cache.move_to_end(cache_key)
+            return cached["data"]
+    info = {"platform": platform, "login": clean_login, "user_id": user_id, "created_at": "", "followed_at": ""}
+    if platform == "TW" and (user_id or clean_login):
+        params = {"id": user_id} if user_id else {"login": clean_login}
+        u_res = twitch_helix("GET", "users", params, return_json=True, silent=True)
+        u_list = u_res.get("data", []) if u_res else []
+        if u_list:
+            u = u_list[0]
+            info["user_id"] = u.get("id", user_id)
+            info["login"] = u.get("login", clean_login)
+            c_raw = u.get("created_at", "")
+            if c_raw:
+                info["created_at"] = c_raw[:10]
+            bid = tw_auth.get("user_id")
+            if bid and info["user_id"] and str(bid) != str(info["user_id"]):
+                f_res = twitch_helix("GET", "channels/followers", {"broadcaster_id": bid, "user_id": info["user_id"]}, return_json=True, silent=True)
+                f_list = f_res.get("data", []) if f_res else []
+                if f_list and f_list[0].get("followed_at"):
+                    info["followed_at"] = f_list[0]["followed_at"][:10]
+    with lock:
+        user_info_cache[cache_key] = {"ts": now, "data": info}
+        if len(user_info_cache) > 100:
+            user_info_cache.popitem(last=False)
+    return info
+
+def _norm_name(s):
+    return re.sub(r"[^a-z0-9]+", "", str(s).replace("’", "'").replace("“", '"').replace("”", '"').strip().lower())
+
+def fetch_bot_commands():
+    engine = runtime_cfg["bot_platform"]
+    out = []
+    if engine == "streamerbot":
+        req = urllib.request.Request(f"{SB_API_BASE}/GetActions")
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        actions = data.get("actions", data) if isinstance(data, dict) else data
+        for act in (actions or []):
+            if act.get("enabled", True):
+                aname = str(act.get("name", "")).strip()
+                if aname:
+                    out.append({"label": aname[:18], "text": f"!sb:{aname}", "type": "Action"})
+        return out
+    if engine in ("streamelements", "none"):
+        return [
+            {"label": "Discord", "text": "!discord", "type": "Chat Command"},
+            {"label": "Socials", "text": "!socials", "type": "Chat Command"},
+            {"label": "Lurk", "text": "!lurk", "type": "Chat Command"},
+            {"label": "Uptime", "text": "!uptime", "type": "Chat Command"},
+            {"label": "Watchtime", "text": "!watchtime", "type": "Chat Command"},
+            {"label": "Points", "text": "!points", "type": "Chat Command"},
+            {"label": "Leaderboard", "text": "!top", "type": "Chat Command"},
+            {"label": "Commands", "text": "!commands", "type": "Chat Command"}
+        ]
+    skip, page_size = 0, 250
+    while True:
+        req = urllib.request.Request(f"{MIU_API_BASE}/commands?skip={skip}&pageSize={page_size}")
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        batch = data.get("Commands", data) if isinstance(data, dict) else data
+        if not batch:
+            break
+        for cmd in batch:
+            if not cmd.get("IsEnabled", True):
+                continue
+            cname = str(cmd.get("Name", "")).strip()
+            ctype = str(cmd.get("Type", "")).strip()
+            trigs = cmd.get("Triggers") or []
+            trig_txt = ""
+            if isinstance(trigs, list) and trigs:
+                t0 = str(trigs[0]).strip()
+                if t0:
+                    trig_txt = t0 if t0.startswith("!") else f"!{t0}"
+            if not trig_txt and "chat" in ctype.lower() and cname:
+                trig_txt = cname if cname.startswith("!") else f"!{cname.split()[0].lower()}"
+            if trig_txt and cname:
+                out.append({"label": cname[:18], "text": trig_txt, "type": ctype or "Command"})
+        if len(batch) < page_size:
+            break
+        skip += page_size
+    return out
+
+def trigger_streamerbot_action(action_name, args="", username="", special_ids=None):
+    req = urllib.request.Request(f"{SB_API_BASE}/GetActions")
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    actions = data.get("actions", data) if isinstance(data, dict) else data
+    exact_target, norm_target = action_name.strip().lower(), _norm_name(action_name)
+    chosen_id = None
+    for act in (actions or []):
+        if not act.get("enabled", True):
+            continue
+        aname = str(act.get("name", "")).strip()
+        if aname.lower() == exact_target or _norm_name(aname) == norm_target:
+            chosen_id = act.get("id")
+            break
+    if not chosen_id:
+        near = [str(a.get("name", "")) for a in (actions or []) if norm_target and (norm_target in _norm_name(a.get("name", "")) or _norm_name(a.get("name", "")) in norm_target)][:5]
+        raise Exception(f"No Streamer.bot action found named '{action_name}'." + (f" Closest: {', '.join(near)}" if near else ""))
+    sb_args = {
+        "user": str(username or runtime_cfg["twitch_channel"]),
+        "rawInput": str(args or ""),
+        "rewardName": str(action_name)
+    }
+    if isinstance(special_ids, dict):
+        for k, v in special_ids.items():
+            sb_args[str(k)] = str(v)
+    payload = {
+        "action": {"id": chosen_id, "name": action_name},
+        "args": sb_args
+    }
+    post_req = urllib.request.Request(
+        f"{SB_API_BASE}/DoAction",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST"
+    )
+    post_req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(post_req, timeout=5):
+        pass
+
+def trigger_bot_command(reward_title, args="", prefer_type="", username="", special_ids=None, plat="TW"):
+    engine = runtime_cfg["bot_platform"]
+    raw_target = REWARD_TO_MIU_COMMAND.get(reward_title, reward_title).strip()
+    if engine in ("streamelements", "none"):
+        chat_cmd = raw_target if raw_target.startswith("!") else f"!{raw_target.lower().replace(' ', '')}"
+        full_line = f"{chat_cmd} {args}".strip()[:500]
+        if runtime_cfg["twitch_channel"]:
+            send_twitch_irc(f"PRIVMSG #{runtime_cfg['twitch_channel']} :{full_line}\r\n")
+        if kick_state.get("token") and str(plat).upper() == "KICK":
+            kick_api("POST", "chat", body={"content": full_line, "type": "user"}, silent=True)
+        return
+    if engine == "streamerbot":
+        trigger_streamerbot_action(raw_target, args=args, username=username, special_ids=special_ids)
+        return
+    exact_target, norm_target = raw_target.lower(), _norm_name(raw_target)
+    all_commands, skip, page_size = [], 0, 250
+    while True:
+        req = urllib.request.Request(f"{MIU_API_BASE}/commands?skip={skip}&pageSize={page_size}")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        batch = data.get("Commands", data) if isinstance(data, dict) else data
+        if not batch:
+            break
+        all_commands.extend(batch)
+        if len(batch) < page_size:
+            break
+        skip += page_size
+    match_id, fallback_id = None, None
+    for cmd in all_commands:
+        if not cmd.get("IsEnabled", True):
+            continue
+        c_name, c_type = str(cmd.get("Name", "")).strip(), str(cmd.get("Type", "")).lower()
+        if c_name.lower() == exact_target or _norm_name(c_name) == norm_target:
+            if not fallback_id:
+                fallback_id = cmd.get("ID")
+            if prefer_type and prefer_type in c_type:
+                match_id = cmd.get("ID")
+                break
+            elif not prefer_type and ("channelpoint" in c_type or "reward" in c_type or "event" in c_type):
+                match_id = cmd.get("ID")
+                break
+    chosen_id = match_id or fallback_id
+    if not chosen_id:
+        near = [str(c.get("Name", "")) for c in all_commands if norm_target and (norm_target in _norm_name(c.get("Name", "")) or _norm_name(c.get("Name", "")) in norm_target)][:5]
+        raise Exception(f"No Mix It Up command found named '{raw_target}'." + (f" Closest: {', '.join(near)}" if near else ""))
+    miu_plat = "Kick" if str(plat).upper() == "KICK" else "Twitch"
+    payload = {
+        "Platform": miu_plat,
+        "Arguments": str(args),
+        "IgnoreRequirements": True
+    }
+    if username:
+        payload["Username"] = str(username)
+    if special_ids:
+        payload["SpecialIdentifiers"] = special_ids
+    post_req = urllib.request.Request(
+        f"{MIU_API_BASE}/commands/{chosen_id}",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST"
+    )
+    post_req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(post_req, timeout=5):
+            pass
+    except Exception:
+        if miu_plat != "Twitch":
+            payload["Platform"] = "Twitch"
+            post_req2 = urllib.request.Request(f"{MIU_API_BASE}/commands/{chosen_id}", data=json.dumps(payload).encode("utf-8"), method="POST")
+            post_req2.add_header("Content-Type", "application/json")
+            with urllib.request.urlopen(post_req2, timeout=5):
+                pass
+        else:
+            raise
+
+def init_youtube_creds():
+    creds = Credentials.from_authorized_user_file(TOKEN_FILE, SCOPES) if os.path.exists(TOKEN_FILE) else None
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            creds = InstalledAppFlow.from_client_secrets_file(SECRET_FILE, SCOPES).run_local_server(port=0)
+        with open(TOKEN_FILE, "w") as f:
+            f.write(creds.to_json())
+    return creds
+
+def get_yt_client():
+    global _yt_service
+    if not yt_creds:
+        return None
+    with yt_lock:
+        if yt_creds.expired and yt_creds.refresh_token:
+            try:
+                yt_creds.refresh(Request())
+                with open(TOKEN_FILE, "w") as f:
+                    f.write(yt_creds.to_json())
+                _yt_service = None
+            except Exception:
+                pass
+        if _yt_service is None:
+            _yt_service = build("youtube", "v3", credentials=yt_creds, cache_discovery=False)
+        return _yt_service
+
+def get_live_counts():
+    counts = {
+        "tw": None, "tw_start": None,
+        "yt1": None, "yt1_title": active_yt["yt1"]["title"], "yt1_start": active_yt["yt1"]["started_at"],
+        "yt2": None, "yt2_title": active_yt["yt2"]["title"], "yt2_start": active_yt["yt2"]["started_at"],
+        "kick": kick_state["viewers"] if kick_state["live"] else None,
+        "kick_title": kick_state["title"],
+        "kick_start": kick_state["started_at"] if kick_state["live"] else None,
+        "kick_configured": bool(kick_state["slug"])
+    }
+    bid = tw_auth.get("user_id")
+    if bid:
+        res = twitch_helix("GET", "streams", {"user_id": bid}, return_json=True, silent=True)
+        if res and res.get("data"):
+            st = res["data"][0]
+            counts["tw"] = st.get("viewer_count", 0)
+            counts["tw_start"] = _iso_to_epoch(st.get("started_at"))
+    yt = get_yt_client()
+    vids = [active_yt[s]["vid"] for s in ["yt1", "yt2"] if active_yt[s]["vid"]]
+    vmap = {}
+    if yt and vids:
+        try:
+            with yt_lock:
+                res = yt.videos().list(part="liveStreamingDetails", id=",".join(vids)).execute()
+            vmap = {item["id"]: item.get("liveStreamingDetails", {}) for item in res.get("items", [])}
+        except Exception:
+            pass
+    for s in ["yt1", "yt2"]:
+        v = active_yt[s]["vid"]
+        if v:
+            details = vmap.get(v) or {}
+            actual_start = _iso_to_epoch(details.get("actualStartTime"))
+            if actual_start:
+                active_yt[s]["started_at"] = actual_start
+                counts[f"{s}_start"] = actual_start
+            if details.get("concurrentViewers") is not None:
+                counts[s] = int(details["concurrentViewers"])
+            elif active_yt[s]["connected"] and actual_start:
+                counts[s] = 0
+    return counts
+
+def _is_vertical_yt(item, stream_map):
+    snip = item.get("snippet", {})
+    txt = f"{snip.get('title', '')} {snip.get('description', '')}".lower()
+    if any(k in txt for k in ["vertical", "vert", "shorts", "#shorts", "9:16", "portrait"]):
+        return True
+    bs_id = item.get("contentDetails", {}).get("boundStreamId", "")
+    st = stream_map.get(bs_id) or {}
+    cdn = st.get("cdn", {})
+    res_str = str(cdn.get("resolution", "")).lower()
+    if "1080x1920" in res_str or "720x1280" in res_str or "vertical" in res_str:
+        return True
+    return False
+
+def find_my_yt_broadcasts():
+    yt = get_yt_client()
+    if not yt:
+        return []
+    found, seen, bound_ids = [], set(), []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=12)
+    for status in ["active", "upcoming"]:
+        try:
+            with yt_lock:
+                res = yt.liveBroadcasts().list(part="id,snippet,contentDetails,status", broadcastStatus=status, broadcastType="all", maxResults=15).execute()
+            for item in res.get("items", []):
+                vid = item.get("id")
+                if not vid or vid in seen:
+                    continue
+                snip = item.get("snippet", {})
+                sched_str = snip.get("scheduledStartTime", "")
+                if status == "upcoming":
+                    if not sched_str:
+                        continue
+                    try:
+                        sched_dt = datetime.fromisoformat(sched_str.replace("Z", "+00:00"))
+                        if sched_dt < cutoff:
+                            continue
+                    except Exception:
+                        pass
+                seen.add(vid)
+                bs_id = item.get("contentDetails", {}).get("boundStreamId", "")
+                if bs_id:
+                    bound_ids.append(bs_id)
+                found.append({"vid": vid, "title": snip.get("title", vid), "status": status, "sched": sched_str, "raw": item})
+        except Exception as e:
+            add_msg("YT1", "#ff0033", "YouTube Auto-Find", f"Lookup error ({status}): {e}", is_system=True)
+    stream_map = {}
+    if bound_ids:
+        try:
+            with yt_lock:
+                sres = yt.liveStreams().list(part="id,cdn", id=",".join(bound_ids[:10])).execute()
+            stream_map = {s["id"]: s for s in sres.get("items", [])}
+        except Exception:
+            pass
+    found.sort(key=lambda x: (0 if x["status"] == "active" else 1, x["sched"]))
+    top = found[:2]
+    top.sort(key=lambda x: 1 if _is_vertical_yt(x["raw"], stream_map) else 0)
+    return top
+def bump_state():
+    global state_rev
+    state_rev += 1
+
+def parse_twitch_emotes(emotes_tag):
+    emote_map = {}
+    if not emotes_tag:
+        return emote_map
+    for part in emotes_tag.split("/"):
+        if ":" not in part:
+            continue
+        eid, positions = part.split(":", 1)
+        for pos in positions.split(","):
+            if "-" in pos:
+                s, e = pos.split("-", 1)
+                emote_map[(int(s), int(e))] = _HTTPS + "static-cdn" + _D + "jtvnw" + _D + "net" + _S + "emoticons" + _S + "v2" + _S + str(eid) + _S + "default" + _S + "dark" + _S + "1" + _D + "0"
+    return emote_map
+
+def parse_twitch_badge_list(badges_tag):
+    if not badges_tag:
+        return []
+    out = []
+    with lock:
+        bmap = dict(twitch_badge_map)
+    for item in badges_tag.split(","):
+        if item in bmap:
+            out.append(bmap[item])
+    return out
+
+def build_rich_text(text, tw_emote_positions=None, yt_runs=None):
+    if yt_runs:
+        out = []
+        with lock:
+            local_emotes = dict(third_party_emotes)
+        for r in yt_runs:
+            if isinstance(r, dict) and r.get("url"):
+                out.append({"t": "e", "alt": r.get("txt", ""), "url": r["url"]})
+            else:
+                chunk = r.get("txt", "") if isinstance(r, dict) else str(r)
+                for tok in re.split(r"(\s+)", chunk):
+                    if tok in local_emotes:
+                        out.append({"t": "e", "alt": tok, "url": local_emotes[tok]})
+                    elif tok:
+                        out.append({"t": "s", "v": tok})
+        return out
+    segments = []
+    if tw_emote_positions:
+        idx = 0
+        for (s, e), url in sorted(tw_emote_positions.items()):
+            if s > idx:
+                segments.append(("text", text[idx:s]))
+            segments.append(("emote", (text[s:e+1], url)))
+            idx = e + 1
+        if idx < len(text):
+            segments.append(("text", text[idx:]))
+    else:
+        segments.append(("text", text))
+    out = []
+    with lock:
+        local_emotes = dict(third_party_emotes)
+    for kind, val in segments:
+        if kind == "emote":
+            out.append({"t": "e", "alt": val[0], "url": val[1]})
+        else:
+            for tok in re.split(r"(\s+)", val):
+                m_kick = re.fullmatch(r"\[emote:(\d+):([^\]]+)\]", tok)
+                if m_kick:
+                    kid, kname = m_kick.group(1), m_kick.group(2)
+                    kurl = _HTTPS + "files" + _D + "kick" + _D + "com" + _S + "emotes" + _S + kid + _S + "fullsize"
+                    out.append({"t": "e", "alt": kname, "url": kurl})
+                elif tok in local_emotes:
+                    out.append({"t": "e", "alt": tok, "url": local_emotes[tok]})
+                elif tok:
+                    out.append({"t": "s", "v": tok})
+    return out
+
+def tts_worker():
+    ps_proc = None
+    last_vol = -1
+    while True:
+        item = tts_queue.get()
+        if isinstance(item, tuple) and item[0] == "VOL":
+            vol_val = max(0, min(100, int(item[1])))
+            try:
+                if ps_proc and ps_proc.poll() is None:
+                    ps_proc.stdin.write(f"__VOL__:{vol_val}\n")
+                    ps_proc.stdin.flush()
+                    last_vol = vol_val
+            except Exception:
+                ps_proc = None
+            continue
+        if not tts_enabled:
+            continue
+        clean = re.sub(r"https?://\S+", "link", str(item))
+        clean = re.sub(r"[^\w\s.,!?'-]", "", clean).strip()
+        if not clean:
+            continue
+        try:
+            if ps_proc is None or ps_proc.poll() is not None:
+                init_cmd = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = 1; while ($line = [Console]::In.ReadLine()) { if ($line.StartsWith('__VOL__:')) { $s.Volume = [int]$line.Substring(8) } else { $s.Speak($line) } }"
+                ps_proc = subprocess.Popen(
+                    ["powershell", "-NoProfile", "-Command", init_cmd],
+                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=0x08000000, text=True, encoding="utf-8"
+                )
+                last_vol = -1
+            if tts_volume != last_vol:
+                ps_proc.stdin.write(f"__VOL__:{max(0, min(100, int(tts_volume)))}\n")
+                last_vol = tts_volume
+            ps_proc.stdin.write(clean + "\n")
+            ps_proc.stdin.flush()
+        except Exception:
+            ps_proc = None
+
+def enqueue_tts(text):
+    if tts_enabled and tts_queue.qsize() < 15:
+        tts_queue.put(text)
+
+def add_msg(platform, plat_color, user, text, msg_id="", user_id="", roles=None, name_color=None, is_alert=False, alert_bg="", is_automod=False, is_system=False, emotes_tag="", login="", is_first=False, reply_user="", reply_text="", badge_imgs=None, yt_runs=None, is_action=False):
+    clean_u = (login or user).lower().lstrip("@")
+    if clean_u in runtime_cfg["ignored_users"]:
+        return
+    if user in SYSTEM_SENDERS:
+        is_system = True
+    is_bot = clean_u in runtime_cfg["bot_users"]
+    if not is_alert and not is_system and not is_bot:
+        track_viewer(platform, user, clean_u, user_id, roles)
+    tw_ch = runtime_cfg["twitch_channel"]
+    is_mention = (not is_alert and not is_system and ((tw_ch and tw_ch in text.lower()) or (kick_state["slug"] and kick_state["slug"] in text.lower())))
+    is_raider = False
+    if not is_alert and not is_system and platform == "TW" and clean_u in session_raiders:
+        session_raiders.discard(clean_u)
+        is_raider = True
+    rich = build_rich_text(text, parse_twitch_emotes(emotes_tag), yt_runs=yt_runs) if not is_alert else [{"t": "s", "v": text}]
+    ts_str = time.strftime("%I:%M %p").lstrip("0")
+    date_str = time.strftime("%b %d").replace(" 0", " ")
+    mid_num = next_id()
+    with lock:
+        messages.append({
+            "id": mid_num, "ts": ts_str, "date": date_str,
+            "platform": platform, "plat_color": plat_color, "name_color": name_color or plat_color,
+            "user": user, "login": clean_u, "text": text, "rich": rich, "msg_id": msg_id, "user_id": user_id,
+            "roles": roles or [], "badges": badge_imgs or [], "is_alert": is_alert, "alert_bg": alert_bg,
+            "is_automod": is_automod, "is_system": is_system, "is_bot": is_bot, "is_mention": is_mention,
+            "is_first": bool(is_first), "is_raider": is_raider, "is_action": bool(is_action),
+            "reply_user": reply_user, "reply_text": reply_text
+        })
+        if len(messages) > 150:
+            del messages[:-150]
+        if deleted_ids:
+            oldest_id = messages[0]["id"]
+            deleted_ids[:] = [i for i in deleted_ids if i >= oldest_id]
+        bump_state()
+    if not is_system and not is_bot and "host" not in (roles or []):
+        spoken = f"{user} {text}" if is_alert else f"{user} says {text}"
+        enqueue_tts(spoken)
+
+def mark_deleted(msg_id="", user_id="", internal_id=0):
+    with lock:
+        for m in messages:
+            if (internal_id and m.get("id") == internal_id) or (msg_id and m.get("msg_id") == msg_id) or (user_id and m.get("user_id") == user_id):
+                if m["id"] not in deleted_ids:
+                    deleted_ids.append(m["id"])
+        if len(deleted_ids) > 200:
+            del deleted_ids[:-200]
+        bump_state()
+
+def unmark_deleted(user_id=""):
+    if not user_id:
+        return
+    with lock:
+        uid_map = {m["id"] for m in messages if m.get("user_id") == user_id}
+        deleted_ids[:] = [i for i in deleted_ids if i not in uid_map]
+        bump_state()
+
+def add_activity(platform, user, badge_text, detail, color, persist=True, show_in_chat=True, reward_title="", raw_msg=""):
+    if user.lower().lstrip("@") in runtime_cfg["ignored_users"]:
+        return
+    now_str = time.strftime("%b %d, %I:%M %p").replace(" 0", " ")
+    aid_num = next_id()
+    with lock:
+        activities.append({
+            "id": aid_num, "platform": platform, "user": user, "badge": badge_text,
+            "detail": detail, "color": color, "time": now_str, "persist": persist,
+            "reward_title": reward_title, "raw_msg": raw_msg
+        })
+        if len(activities) > 200:
+            del activities[:-200]
+        if persist:
+            save_activities(activities)
+        bump_state()
+    if show_in_chat:
+        add_msg(platform, color, user, f"[{badge_text}] {detail}".strip(), roles=[], name_color="#ffffff", is_alert=True, alert_bg=color)
+
+def parse_twitch_roles(tags):
+    b_str = tags.get("badges", "")
+    if "broadcaster/" in b_str:
+        return ["host"]
+    roles = []
+    if "moderator/" in b_str:
+        roles.append("mod")
+    if "vip/" in b_str:
+        roles.append("vip")
+    if "subscriber/" in b_str or "founder/" in b_str:
+        roles.append("sub")
+    return roles
+
+def execute_twitch_slash(raw_text):
+    parts = raw_text.strip().split(None, 1)
+    cmd = parts[0].lower()
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    bid = tw_auth.get("user_id")
+    tw_ch = runtime_cfg["twitch_channel"]
+    if not bid:
+        add_msg("TW", "#9147ff", "Twitch Command", "Twitch API not initialized.", is_system=True)
+        return
+
+    if cmd == "/raid":
+        u = lookup_twitch_user(arg)
+        if not u:
+            add_msg("TW", "#9147ff", "Raid", f"Could not find Twitch user '{arg}'.", is_system=True)
+            return
+        if twitch_helix("POST", "raids", {"from_broadcaster_id": bid, "to_broadcaster_id": u["id"]}, return_json=True) is not None:
+            add_activity("TW", u.get("display_name", arg), "OUTGOING RAID", f"Raid started to {u.get('display_name', arg)}! (90s countdown)", "#059669", persist=True, show_in_chat=True)
+    elif cmd == "/unraid":
+        if twitch_helix("DELETE", "raids", {"broadcaster_id": bid}):
+            add_msg("TW", "#9147ff", "Raid", "Outgoing Twitch raid cancelled.", is_alert=True, alert_bg="#b45309")
+    elif cmd == "/title" and arg:
+        if twitch_helix("PATCH", "channels", {"broadcaster_id": bid}, {"title": arg}):
+            add_msg("TW", "#9147ff", "Twitch Command", f"Stream title updated to: {arg}", is_alert=True, alert_bg="#7e22ce")
+        if kick_state.get("token"):
+            kick_api("PATCH", "channels", body={"stream_title": arg}, silent=True)
+    elif cmd == "/game" and arg:
+        g_res = twitch_helix("GET", "games", {"name": arg}, return_json=True, silent=True)
+        g_list = g_res.get("data", []) if g_res else []
+        if not g_list:
+            s_res = twitch_helix("GET", "search/categories", {"query": arg, "first": 1}, return_json=True, silent=True)
+            g_list = s_res.get("data", []) if s_res else []
+        if not g_list:
+            add_msg("TW", "#9147ff", "Twitch Command", f"Category '{arg}' not found.", is_system=True)
+            return
+        if twitch_helix("PATCH", "channels", {"broadcaster_id": bid}, {"game_id": g_list[0]["id"]}):
+            add_msg("TW", "#9147ff", "Twitch Command", f"Category changed to: {g_list[0]['name']}", is_alert=True, alert_bg="#7e22ce")
+        if kick_state.get("token"):
+            kc_res = kick_api("GET", "categories", {"q": arg}, return_json=True, silent=True)
+            kc_list = (kc_res or {}).get("data") or []
+            if kc_list and kc_list[0].get("id"):
+                kick_api("PATCH", "channels", body={"category_id": kc_list[0]["id"]}, silent=True)
+    elif cmd == "/marker":
+        m_res = twitch_helix("POST", "streams/markers", body={"user_id": bid, "description": arg[:140]}, return_json=True)
+        if m_res and m_res.get("data"):
+            pos = m_res["data"][0].get("position_seconds", 0)
+            add_msg("TW", "#9147ff", "Twitch Command", f"Stream marker created at {pos}s" + (f" ({arg})" if arg else ""), is_alert=True, alert_bg="#0284c7")
+    elif cmd == "/commercial":
+        sec = int(arg) if arg.isdigit() else 30
+        if twitch_helix("POST", "channels/commercial", body={"broadcaster_id": bid, "length": sec}, return_json=True) is not None:
+            add_msg("TW", "#9147ff", "Twitch Command", f"Started {sec}s commercial break.", is_alert=True, alert_bg="#0284c7")
+    elif cmd in ["/announce", "/announceblue", "/announcegreen", "/announceorange", "/announcepurple"] and arg:
+        cmap = {"/announce": "primary", "/announceblue": "blue", "/announcegreen": "green", "/announceorange": "orange", "/announcepurple": "purple"}
+        twitch_helix("POST", "chat/announcements", {"broadcaster_id": bid, "moderator_id": bid}, {"message": arg[:500], "color": cmap[cmd]})
+    elif cmd == "/clear":
+        twitch_helix("DELETE", "moderation/chat", {"broadcaster_id": bid, "moderator_id": bid})
+        if kick_state.get("token"):
+            kick_api("POST", "chat", body={"content": "/clear", "type": "bot"}, silent=True)
+    elif cmd in ["/shield", "/shieldoff"]:
+        val = (cmd == "/shield")
+        if twitch_helix("PUT", "moderation/shield_mode", {"broadcaster_id": bid, "moderator_id": bid}, {"is_active": val}):
+            chat_modes["shield"] = val
+            bump_state()
+            add_msg("TW", "#9147ff", "Twitch Command", f"Shield Mode {'enabled' if val else 'disabled'}.", is_alert=True, alert_bg="#b45309")
+    elif cmd in ["/slow", "/slowoff"]:
+        val = (cmd == "/slow")
+        sec = int(arg) if (val and arg.isdigit()) else 10
+        if twitch_helix("PATCH", "chat/settings", {"broadcaster_id": bid, "moderator_id": bid}, {"slow_mode": val, "slow_mode_wait_time": sec}):
+            chat_modes["slow"] = val
+            bump_state()
+            add_msg("TW", "#9147ff", "Twitch Command", f"Slow Mode {'enabled (' + str(sec) + 's)' if val else 'disabled'}.", is_alert=True, alert_bg="#7e22ce")
+        if kick_state.get("token"):
+            kick_api("POST", "chat", body={"content": f"/slow {sec}" if val else "/slowoff", "type": "bot"}, silent=True)
+    elif cmd in ["/emoteonly", "/emoteonlyoff"]:
+        val = (cmd == "/emoteonly")
+        if twitch_helix("PATCH", "chat/settings", {"broadcaster_id": bid, "moderator_id": bid}, {"emote_mode": val}):
+            chat_modes["emote"] = val
+            bump_state()
+            add_msg("TW", "#9147ff", "Twitch Command", f"Emote-Only Mode {'enabled' if val else 'disabled'}.", is_alert=True, alert_bg="#7e22ce")
+        if kick_state.get("token"):
+            kick_api("POST", "chat", body={"content": "/emoteonly" if val else "/emoteonlyoff", "type": "bot"}, silent=True)
+    elif cmd in ["/subscribers", "/subscribersoff"]:
+        val = (cmd == "/subscribers")
+        if twitch_helix("PATCH", "chat/settings", {"broadcaster_id": bid, "moderator_id": bid}, {"subscriber_mode": val}):
+            chat_modes["sub"] = val
+            bump_state()
+            add_msg("TW", "#9147ff", "Twitch Command", f"Sub-Only Mode {'enabled' if val else 'disabled'}.", is_alert=True, alert_bg="#7e22ce")
+        if kick_state.get("token"):
+            kick_api("POST", "chat", body={"content": "/subscribers" if val else "/subscribersoff", "type": "bot"}, silent=True)
+    elif cmd in ["/followers", "/followersoff"]:
+        val = (cmd == "/followers")
+        mins = int(arg) if (val and arg.isdigit()) else 10
+        if twitch_helix("PATCH", "chat/settings", {"broadcaster_id": bid, "moderator_id": bid}, {"follower_mode": val, "follower_mode_duration": mins}):
+            add_msg("TW", "#9147ff", "Twitch Command", f"Follower-Only Mode {'enabled (' + str(mins) + 'm)' if val else 'disabled'}.", is_alert=True, alert_bg="#7e22ce")
+    elif cmd in ["/uniquechat", "/uniquechatoff"]:
+        val = (cmd == "/uniquechat")
+        if twitch_helix("PATCH", "chat/settings", {"broadcaster_id": bid, "moderator_id": bid}, {"unique_chat_mode": val}):
+            add_msg("TW", "#9147ff", "Twitch Command", f"Unique-Chat (R9K) {'enabled' if val else 'disabled'}.", is_alert=True, alert_bg="#7e22ce")
+    elif cmd == "/shoutout" and arg:
+        u = lookup_twitch_user(arg)
+        if u:
+            send_twitch_irc(f"PRIVMSG #{tw_ch} :!so @{u['login']}\r\n")
+            twitch_helix("POST", "chat/shoutouts", {"from_broadcaster_id": bid, "to_broadcaster_id": u["id"], "moderator_id": bid}, silent=True)
+            add_activity("TW", u.get("display_name", arg), "SHOUTOUT", f"shouted out @{u['login']}!", "#9147ff", persist=False, show_in_chat=True)
+    elif cmd == "/ban" and arg:
+        sub = arg.split(None, 1)
+        u = lookup_twitch_user(sub[0])
+        if u and twitch_helix("POST", "moderation/bans", {"broadcaster_id": bid, "moderator_id": bid}, {"data": {"user_id": u["id"], "reason": sub[1] if len(sub) > 1 else ""}}):
+            mark_deleted(user_id=u["id"])
+            remove_viewer("TW", u["login"], u["id"])
+            add_msg("TW", "#9147ff", "Twitch Command", f"Banned @{u['login']}.", is_alert=True, alert_bg="#dc2626")
+    elif cmd == "/unban" and arg:
+        u = lookup_twitch_user(arg)
+        if u and twitch_helix("DELETE", "moderation/bans", {"broadcaster_id": bid, "moderator_id": bid, "user_id": u["id"]}):
+            unmark_deleted(user_id=u["id"])
+            add_msg("TW", "#9147ff", "Twitch Command", f"Unbanned @{u['login']}.", is_alert=True, alert_bg="#15803d")
+    elif cmd == "/timeout" and arg:
+        sub = arg.split()
+        u = lookup_twitch_user(sub[0])
+        dur = int(sub[1]) if (len(sub) > 1 and sub[1].isdigit()) else 300
+        if u and twitch_helix("POST", "moderation/bans", {"broadcaster_id": bid, "moderator_id": bid}, {"data": {"user_id": u["id"], "duration": dur}}):
+            mark_deleted(user_id=u["id"])
+            add_msg("TW", "#9147ff", "Twitch Command", f"Timed out @{u['login']} for {dur}s.", is_alert=True, alert_bg="#d97706")
+    elif cmd in ["/vip", "/unvip"] and arg:
+        u = lookup_twitch_user(arg)
+        if u and twitch_helix("POST" if cmd == "/vip" else "DELETE", "channels/vips", {"broadcaster_id": bid, "user_id": u["id"]}):
+            add_msg("TW", "#9147ff", "Twitch Command", f"{'Added VIP:' if cmd == '/vip' else 'Removed VIP:'} @{u['login']}", is_alert=True, alert_bg="#7e22ce")
+    elif cmd in ["/mod", "/unmod"] and arg:
+        u = lookup_twitch_user(arg)
+        if u and twitch_helix("POST" if cmd == "/mod" else "DELETE", "moderation/moderators", {"broadcaster_id": bid, "user_id": u["id"]}):
+            add_msg("TW", "#9147ff", "Twitch Command", f"{'Added Mod:' if cmd == '/mod' else 'Removed Mod:'} @{u['login']}", is_alert=True, alert_bg="#15803d")
+    elif cmd == "/w" and arg:
+        sub = arg.split(None, 1)
+        if len(sub) == 2:
+            u = lookup_twitch_user(sub[0])
+            if u and twitch_helix("POST", "whispers", {"from_user_id": bid, "to_user_id": u["id"]}, {"message": sub[1][:500]}):
+                add_msg("TW", "#9147ff", "Twitch Command", f"Whispered @{u['login']}: {sub[1]}", is_alert=True, alert_bg="#7e22ce")
+    else:
+        add_msg("TW", "#9147ff", "Twitch Command", f"Unsupported or incomplete command: {raw_text}", is_system=True)
+
+async def eventsub_loop():
+    ws_url = _WSS + TW_WS_HOST + _S + "ws"
+    last_bid = None
+    while True:
+        try:
+            async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
+                welcome = json.loads(await ws.recv())
+                sid = welcome["payload"]["session"]["id"]
+                bid = tw_auth["user_id"]
+                last_bid = bid
+                if bid and ws_url == (_WSS + TW_WS_HOST + _S + "ws"):
+                    subs = [
+                        ("channel.channel_points_custom_reward_redemption.add", "1", {"broadcaster_user_id": bid}),
+                        ("channel.follow", "2", {"broadcaster_user_id": bid, "moderator_user_id": bid}),
+                        ("channel.subscribe", "1", {"broadcaster_user_id": bid}),
+                        ("channel.subscription.gift", "1", {"broadcaster_user_id": bid}),
+                        ("channel.subscription.message", "1", {"broadcaster_user_id": bid}),
+                        ("channel.cheer", "1", {"broadcaster_user_id": bid}),
+                        ("channel.raid", "1", {"to_broadcaster_user_id": bid}),
+                        ("channel.raid", "1", {"from_broadcaster_user_id": bid}),
+                        ("channel.hype_train.begin", "1", {"broadcaster_user_id": bid}),
+                        ("automod.message.hold", "2", {"broadcaster_user_id": bid, "moderator_user_id": bid}),
+                    ]
+                    for s_type, ver, cond in subs:
+                        twitch_helix("POST", "eventsub/subscriptions", body={"type": s_type, "version": ver, "condition": cond, "transport": {"method": "websocket", "session_id": sid}}, silent=True)
+                ws_url = _WSS + TW_WS_HOST + _S + "ws"
+                while True:
+                    if tw_auth["user_id"] != last_bid:
+                        break
+                    msg = json.loads(await ws.recv())
+                    mtype = msg.get("metadata", {}).get("message_type")
+                    if mtype == "session_reconnect":
+                        ws_url = msg["payload"]["session"]["reconnect_url"]
+                        break
+                    elif mtype == "notification":
+                        sub_type, ev = msg["metadata"]["subscription_type"], msg["payload"]["event"]
+                        if sub_type == "channel.channel_points_custom_reward_redemption.add":
+                            r_title = ev.get("reward", {}).get("title", "Reward")
+                            u_in = ev.get("user_input", "")
+                            add_activity("TW", ev.get("user_name", "Viewer"), "CHANNEL POINT", f"used {r_title}" + (f": {u_in}" if u_in else ""), "#9333ea", reward_title=r_title, raw_msg=u_in)
+                        elif sub_type == "channel.follow":
+                            add_activity("TW", ev.get("user_name", "Someone"), "FOLLOW", "followed on Twitch!", "#7c3aed")
+                        elif sub_type == "channel.subscribe" and not ev.get("is_gift"):
+                            add_activity("TW", ev.get("user_name", "Someone"), f"TIER {ev.get('tier', '1000')[0]} SUB", "subscribed!", "#2563eb")
+                        elif sub_type == "channel.subscription.gift":
+                            u_name = "Anonymous" if ev.get("is_anonymous") else ev.get("user_name", "Someone")
+                            add_activity("TW", u_name, "GIFT SUB", f"gifted {ev.get('total', 1)} sub(s)!", "#db2777")
+                        elif sub_type == "channel.subscription.message":
+                            txt = ev.get("message", {}).get("text", "")
+                            add_activity("TW", ev.get("user_name", "Someone"), "RESUB", f"resubscribed ({ev.get('cumulative_months', 1)} mo)" + (f": {txt}" if txt else "!"), "#2563eb", raw_msg=txt)
+                        elif sub_type == "channel.cheer":
+                            u_name = "Anonymous" if ev.get("is_anonymous") else ev.get("user_name", "Someone")
+                            c_msg = ev.get("message", "")
+                            add_activity("TW", u_name, f"{ev.get('bits', 0)} BITS", c_msg, "#d97706", raw_msg=c_msg)
+                        elif sub_type == "channel.raid":
+                            if str(ev.get("from_broadcaster_user_id", "")) == str(bid):
+                                to_name = ev.get("to_broadcaster_user_name", "Someone")
+                                add_activity("TW", to_name, "OUTGOING RAID", f"Raided {to_name} with {ev.get('viewers', 0)} viewers!", "#059669")
+                            else:
+                                r_login = ev.get("from_broadcaster_user_login", "").lower()
+                                if r_login:
+                                    session_raiders.add(r_login)
+                                add_activity("TW", ev.get("from_broadcaster_user_name", "Someone"), "RAID", f"raided with {ev.get('viewers', 0)} viewers!", "#059669")
+                        elif sub_type == "channel.hype_train.begin":
+                            add_activity("TW", "Twitch", "HYPE TRAIN", f"Level {ev.get('level', 1)} Hype Train started!", "#ea580c")
+                        elif sub_type == "automod.message.hold":
+                            add_msg("TW", "#f59e0b", ev.get("user_name", "Viewer"), f"[AutoMod Held] {ev.get('message', {}).get('text', '')}", ev.get("message_id", ""), ev.get("user_id", ""), [], "#fbbf24", is_alert=True, alert_bg="#b45309", is_automod=True)
+        except Exception:
+            ws_url = _WSS + TW_WS_HOST + _S + "ws"
+            await asyncio.sleep(5)
+
+def start_eventsub_thread():
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    loop.run_until_complete(eventsub_loop())
+
+def _unescape_irc_tag(val):
+    return val.replace(r"\s", " ").replace(r"\:", ";").replace(r"\\", "\\").replace(r"\r", "").replace(r"\n", " ")
+
+def _parse_irc_tags(line):
+    tags = {}
+    if line.startswith("@"):
+        tag_str, line = line[1:].split(" ", 1)
+        for pair in tag_str.split(";"):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                tags[k] = v
+    return tags, line
+
+def twitch_worker():
+    global twitch_sock
+    while True:
+        ch = runtime_cfg["twitch_channel"]
+        raw_tok = runtime_cfg["twitch_token"]
+        if not raw_tok or not ch:
+            time.sleep(3)
+            continue
+        tok = f"oauth:{raw_tok}"
+        sock = None
+        try:
+            sock = socket.socket()
+            sock.settimeout(75)
+            sock.connect(("irc" + _D + "chat" + _D + "twitch" + _D + "tv", 6667))
+            sock.sendall(b"CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
+            sock.sendall(f"PASS {tok}\r\n".encode("utf-8"))
+            sock.sendall(f"NICK {ch}\r\n".encode("utf-8"))
+            sock.sendall(f"JOIN #{ch}\r\n".encode("utf-8"))
+            with irc_lock:
+                twitch_sock = sock
+            buf = ""
+            last_ping = time.time()
+            while runtime_cfg["twitch_channel"] == ch and runtime_cfg["twitch_token"] == raw_tok:
+                if time.time() - last_ping > 60:
+                    send_twitch_irc("PING :tmi.twitch.tv\r\n")
+                    last_ping = time.time()
+                try:
+                    data = sock.recv(4096).decode("utf-8", errors="ignore")
+                    if not data:
+                        break
+                except socket.timeout:
+                    send_twitch_irc("PING :tmi.twitch.tv\r\n")
+                    last_ping = time.time()
+                    continue
+                buf += data
+                while "\r\n" in buf:
+                    line, buf = buf.split("\r\n", 1)
+                    if line.startswith("PING"):
+                        send_twitch_irc("PONG :tmi.twitch.tv\r\n")
+                    elif " RECONNECT" in line:
+                        raise ConnectionResetError("Twitch IRC requested reconnect")
+                    elif "USERSTATE" in line:
+                        m = re.search(r"(?:^|;)id=([^;\s]+)", line)
+                        if m:
+                            real_id = m.group(1)
+                            with lock:
+                                for prev in reversed(messages):
+                                    if prev.get("platform") == "TW" and "host" in prev.get("roles", []) and not prev.get("msg_id"):
+                                        prev["msg_id"] = real_id
+                                        break
+                    elif "CLEARMSG" in line:
+                        m = re.search(r"target-msg-id=([^;\s]+)", line)
+                        if m:
+                            mark_deleted(msg_id=m.group(1))
+                    elif "CLEARCHAT" in line:
+                        m = re.search(r"target-user-id=([^;\s]+)", line)
+                        if m:
+                            mark_deleted(user_id=m.group(1))
+                            remove_viewer("TW", user_id=m.group(1))
+                    elif "USERNOTICE" in line:
+                        tags, rest = _parse_irc_tags(line)
+                        msg_type = tags.get("msg-id", "")
+                        d_name = tags.get("display-name") or tags.get("login") or "Viewer"
+                        sys_msg = _unescape_irc_tag(tags.get("system-msg", ""))
+                        user_msg = rest.split("USERNOTICE", 1)[1].split(":", 1)[1] if ":" in rest.split("USERNOTICE", 1)[1] else ""
+                        if msg_type == "announcement":
+                            add_msg("TW", "#9147ff", d_name, f"[Announcement] {user_msg}", tags.get("id", ""), tags.get("user-id", ""), parse_twitch_roles(tags), "#c084fc", is_alert=True, alert_bg="#7e22ce", badge_imgs=parse_twitch_badge_list(tags.get("badges", "")))
+                        elif msg_type == "viewermilestone":
+                            streak_detail = sys_msg or f"reached a watch streak! {user_msg}".strip()
+                            add_activity("TW", d_name, "STREAK", streak_detail, "#0284c7", raw_msg=user_msg)
+                    elif "PRIVMSG" in line:
+                        tags, rest = _parse_irc_tags(line)
+                        login = rest.split("!", 1)[0][1:]
+                        if login.lower() in runtime_cfg["ignored_users"]:
+                            continue
+                        if not tags.get("bits"):
+                            is_first = tags.get("first-msg") == "1"
+                            rep_u = _unescape_irc_tag(tags.get("reply-parent-display-name", ""))
+                            rep_t = _unescape_irc_tag(tags.get("reply-parent-msg-body", ""))
+                            msg_body = rest.split("PRIVMSG", 1)[1].split(":", 1)[1]
+                            is_act = msg_body.startswith("\x01ACTION ")
+                            if is_act:
+                                msg_body = msg_body[8:]
+                            msg_body = msg_body.rstrip("\x01")
+                            add_msg("TW", "#9147ff", tags.get("display-name") or login, msg_body, tags.get("id", ""), tags.get("user-id", ""), parse_twitch_roles(tags), tags.get("color") or "#a970ff", emotes_tag=tags.get("emotes", ""), login=login, is_first=is_first, reply_user=rep_u, reply_text=rep_t, badge_imgs=parse_twitch_badge_list(tags.get("badges", "")), is_action=is_act)
+        except Exception:
+            pass
+        finally:
+            with irc_lock:
+                if twitch_sock is sock:
+                    twitch_sock = None
+            if sock:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+            time.sleep(2)
+
+def fetch_yt_title(video_id):
+    try:
+        yt_base = _HTTPS + "www" + _D + "youtube" + _D + "com" + _S
+        oembed_url = yt_base + "oembed?url=" + yt_base + f"watch?v={video_id}&format=json"
+        with urllib.request.urlopen(oembed_url, timeout=4) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+            title = info.get("title", "").strip()
+            if title:
+                return title
+    except Exception:
+        pass
+    return None
+
+def _parse_pytchat_runs(c):
+    ex = getattr(c, "messageEx", None)
+    if not ex or not isinstance(ex, list):
+        return None
+    runs = []
+    added_emote = False
+    for part in ex:
+        if isinstance(part, dict) and part.get("url"):
+            txt = part.get("txt", "")
+            u = part["url"]
+            runs.append({"txt": txt, "url": u})
+            if txt.startswith(":") and txt.endswith(":") and "ggpht.com" in u:
+                with lock:
+                    if txt not in yt_member_emotes:
+                        yt_member_emotes[txt] = u
+                        added_emote = True
+        elif isinstance(part, str):
+            runs.append({"txt": part})
+    if added_emote:
+        threading.Thread(target=load_third_party_emotes, daemon=True).start()
+    return runs if runs else None
+
+def yt_api_poll_loop(yt, slot, video_id, chat_id):
+    slot_upper = slot.upper()
+    page_token = None
+    seen_ids = active_yt[slot]["seen"]
+    first_pass = (len(seen_ids) == 0)
+    while active_yt[slot]["vid"] == video_id and yt and chat_id:
+        try:
+            with yt_lock:
+                req = yt.liveChatMessages().list(liveChatId=chat_id, part="snippet,authorDetails", pageToken=page_token, maxResults=200)
+                res = req.execute()
+            active_yt[slot]["connected"] = True
+            page_token = res.get("nextPageToken")
+            for item in res.get("items", []):
+                mid = item.get("id")
+                if mid in seen_ids:
+                    continue
+                seen_ids.append(mid)
+                if first_pass:
+                    continue
+                snip, auth = item.get("snippet", {}), item.get("authorDetails", {})
+                author_name = auth.get("displayName", "Viewer")
+                mtype = snip.get("type", "textMessageEvent")
+                if mtype == "superChatEvent":
+                    sc = snip.get("superChatDetails", {})
+                    sc_msg = sc.get("userComment", "")
+                    add_activity(slot_upper, author_name, f"SUPER CHAT {sc.get('amountDisplayString', '')}", sc_msg, "#dc2626", raw_msg=sc_msg)
+                elif mtype == "giftEvent":
+                    gd = snip.get("giftDetails", {})
+                    g_name = gd.get("giftName", "Jewels Gift")
+                    g_cnt = gd.get("giftCount", 1)
+                    g_detail = f"sent {g_cnt}x {g_name}!" if g_cnt > 1 else f"sent {g_name}!"
+                    add_activity(slot_upper, author_name, "GIFT", g_detail, "#ec4899", raw_msg=g_detail)
+                elif mtype == "superStickerEvent":
+                    ss = snip.get("superStickerDetails", {})
+                    add_activity(slot_upper, author_name, f"STICKER {ss.get('amountDisplayString', '')}", "sent a Super Sticker!", "#e11d48")
+                elif mtype == "newSponsorEvent":
+                    add_activity(slot_upper, author_name, "MEMBER", snip.get("displayMessage", "became a channel member!"), "#0d9488")
+                elif mtype == "memberMilestoneChatEvent":
+                    ms = snip.get("memberMilestoneChatDetails", {})
+                    ms_msg = ms.get("userComment", "")
+                    ms_months = ms.get("memberMonth", 1)
+                    add_activity(slot_upper, author_name, f"MEMBER ({ms_months} MO)", ms_msg or f"celebrated {ms_months} months!", "#0d9488", raw_msg=ms_msg)
+                elif mtype in ["membershipGiftingEvent", "giftMembershipReceivedEvent"]:
+                    add_activity(slot_upper, author_name, "GIFT MEMBER", snip.get("displayMessage", "gifted a channel membership!"), "#0891b2")
+                elif mtype == "messageDeletedEvent":
+                    del_id = snip.get("messageDeletedDetails", {}).get("deletedMessageId", "")
+                    if del_id:
+                        mark_deleted(msg_id=del_id)
+                elif mtype == "userBannedEvent":
+                    ban_uid = snip.get("userBannedDetails", {}).get("bannedUserDetails", {}).get("channelId", "")
+                    if ban_uid:
+                        mark_deleted(user_id=ban_uid)
+                        remove_viewer(slot_upper, user_id=ban_uid)
+                elif mtype == "textMessageEvent":
+                    roles = (["host"] if auth.get("isChatOwner") else []) + (["mod"] if auth.get("isChatModerator") else []) + (["sub"] if auth.get("isChatSponsor") else [])
+                    add_msg(slot_upper, "#ff0033", author_name, snip.get("displayMessage", ""), mid, auth.get("channelId", ""), roles, "#ff6b81")
+            first_pass = False
+            time.sleep(max(res.get("pollingIntervalMillis", 4000) / 1000.0, 4.5))
+        except Exception as e:
+            active_yt[slot]["connected"] = False
+            add_msg(slot_upper, "#ff0033", "Error", f"{slot_upper} API poll error (retrying): {e}", is_system=True)
+            time.sleep(5)
+
+def yt_worker(slot, video_id):
+    slot_upper = slot.upper()
+    label_short = "YT H" if slot == "yt1" else "YT V"
+    announced = False
+    seen_ids = active_yt[slot]["seen"]
+    while active_yt[slot]["vid"] == video_id:
+        yt = get_yt_client()
+        chat = None
+        try:
+            stream_title = fetch_yt_title(video_id) or video_id
+            if yt:
+                try:
+                    with yt_lock:
+                        items = yt.videos().list(part="snippet,liveStreamingDetails", id=video_id).execute().get("items", [])
+                    if items:
+                        ls = items[0].get("liveStreamingDetails", {})
+                        active_yt[slot]["chat_id"] = ls.get("activeLiveChatId")
+                        actual_st = _iso_to_epoch(ls.get("actualStartTime"))
+                        if actual_st:
+                            active_yt[slot]["started_at"] = actual_st
+                        api_title = items[0].get("snippet", {}).get("title", "")
+                        if api_title:
+                            stream_title = api_title
+                except Exception:
+                    pass
+            active_yt[slot]["title"] = stream_title
+            try:
+                chat = pytchat.create(video_id=video_id, interruptable=False, topchat_only=False)
+            except Exception:
+                chat = None
+
+            if chat and chat.is_alive():
+                active_yt[slot]["connected"] = True
+                if not announced:
+                    add_activity(slot_upper, label_short, "CONNECTED", f"{stream_title} (Live Chat)", "#16a34a", persist=False, show_in_chat=False)
+                    announced = True
+                while chat.is_alive() and active_yt[slot]["vid"] == video_id:
+                    for c in chat.get().sync_items():
+                        cid_str = getattr(c, "id", "")
+                        if cid_str and cid_str in seen_ids:
+                            continue
+                        if cid_str:
+                            seen_ids.append(cid_str)
+                        c_type = getattr(c, "type", "textMessage")
+                        author_name = getattr(c.author, "name", "Viewer")
+                        msg_txt = str(getattr(c, "message", "") or "")
+                        if c_type == "superChat":
+                            add_activity(slot_upper, author_name, f"SUPER CHAT {getattr(c, 'amountString', '')}", msg_txt, "#dc2626", raw_msg=msg_txt)
+                        elif c_type == "superSticker":
+                            add_activity(slot_upper, author_name, f"STICKER {getattr(c, 'amountString', '')}", "sent a Super Sticker!", "#e11d48")
+                        elif c_type == "newSponsor":
+                            add_activity(slot_upper, author_name, "MEMBER", msg_txt or "became a channel member!", "#0d9488")
+                        elif c_type in ["membershipGifting", "giftMembershipReceived"]:
+                            add_activity(slot_upper, author_name, "GIFT MEMBER", msg_txt or "gifted a channel membership!", "#0891b2")
+                        elif getattr(c, "amountString", ""):
+                            amt = getattr(c, "amountString", "")
+                            add_activity(slot_upper, author_name, f"GIFT {amt}".strip(), msg_txt or "sent a YouTube gift!", "#ec4899", raw_msg=msg_txt)
+                        else:
+                            roles = ["host"] if getattr(c.author, "isChatOwner", False) else (["mod"] if getattr(c.author, "isChatModerator", False) else []) + (["sub"] if getattr(c.author, "isChatSponsor", False) else [])
+                            add_msg(slot_upper, "#ff0033", author_name, msg_txt, cid_str, getattr(c.author, "channelId", ""), roles, "#ff6b81", yt_runs=_parse_pytchat_runs(c))
+                    time.sleep(0.5)
+                active_yt[slot]["connected"] = False
+            elif yt and active_yt[slot]["chat_id"]:
+                active_yt[slot]["connected"] = True
+                if not announced:
+                    add_activity(slot_upper, label_short, "CONNECTED", f"{stream_title} (API Live Chat)", "#16a34a", persist=False, show_in_chat=False)
+                    announced = True
+                yt_api_poll_loop(yt, slot, video_id, active_yt[slot]["chat_id"])
+            else:
+                active_yt[slot]["connected"] = False
+                if not announced:
+                    add_msg(slot_upper, "#ff0033", "Error", f"{label_short} waiting to connect (retrying automatically)...", is_system=True)
+                    announced = True
+        except Exception as e:
+            active_yt[slot]["connected"] = False
+            add_msg(slot_upper, "#ff0033", "Error", f"{label_short} reconnecting after error: {e}", is_system=True)
+        finally:
+            if chat:
+                try:
+                    chat.terminate()
+                except Exception:
+                    pass
+        if active_yt[slot]["vid"] == video_id:
+            time.sleep(4)
+    active_yt[slot]["connected"] = False
+    active_yt[slot]["started_at"] = None
+    active_yt[slot]["title"] = ""
+
+def extract_id(val):
+    m = re.search(r"(?:v=|youtu\.be/|live/)([a-zA-Z0-9_-]{11})", val)
+    return m.group(1) if m else val.strip()
+SHARED_ASSETS = r"""<meta charset="utf-8">
+<style>
+  .plat-logo { display: inline-flex; align-items: center; justify-content: center; margin-right: 4px; vertical-align: text-bottom; position: relative; }
+  .yt-num { position: absolute; right: -2px; bottom: -2px; background: rgba(0,0,0,0.88); color: #fff; font-size: 6.5px; font-weight: bold; padding: 0 1.5px; border-radius: 2px; line-height: 1; pointer-events: none; }
+  .icon-badge { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 3px; margin-right: 3px; vertical-align: text-bottom; }
+  .tw-badge { width: 15px; height: 15px; margin-right: 3px; vertical-align: text-bottom; border-radius: 2px; }
+  .user { font-weight: bold; margin-right: 5px; }
+  .emote { height: 1.35em; width: auto; vertical-align: middle; margin: -2px 1px; }
+  .action-msg { font-style: italic; }
+</style>
+<script>
+  const PLATFORMS = {
+    TW: '<span class="plat-logo" title="Twitch"><svg width="15" height="15" viewBox="0 0 24 24"><path fill="#9147ff" d="M4.265 3 3 6.236v13.223h4.502V21l2.531.85 2.392-2.391h3.658l4.923-4.924V3H4.265zm15.052 10.691-2.813 2.814h-4.502l-2.391 2.391v-2.391H5.813V4.688h13.504v9.003z"/><path fill="#fff" d="M15.38 7.922h1.687v4.922H15.38zm-4.641 0h1.688v4.922h-1.688z"/></svg></span>',
+    YT1: '<span class="plat-logo" title="YouTube (Horizontal)"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span class="yt-num">H</span></span>',
+    YT2: '<span class="plat-logo" title="YouTube (Vertical)"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span class="yt-num">V</span></span>',
+    YT_PLAIN: '<span class="plat-logo" title="YouTube"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg></span>',
+    KICK: '<span class="plat-logo" title="Kick"><svg width="14" height="14" viewBox="0 0 24 24"><rect width="24" height="24" rx="4" fill="#53fc18"/><path fill="#0b0e0f" d="M6 5h4v5l4.5-5H19l-5.5 6.2L19.5 19h-4.7L10 13.5V19H6V5z"/></svg></span>'
+  };
+  const ICONS = {
+    host: '<span class="icon-badge" title="Channel Owner" style="background:#e91916"><svg width="11" height="11" viewBox="0 0 24 24" fill="#fff"><path d="M21 6h-7.59l3.29-3.29L16 2l-4 4-4-4-.71.71L10.59 6H3a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8a2 2 0 0 0-2-2zm0 14H3V8h18v12z"/></svg></span>',
+    mod: '<span class="icon-badge" title="Moderator" style="background:#00ad03"><svg width="11" height="11" viewBox="0 0 24 24" fill="#fff"><path d="M6.92 5H5l9 9 1-.94m4.96 6.06l-.84.84a.996.996 0 0 1-1.41 0l-3.12-3.12-2.68 2.66-1.41-1.41 1.42-1.42L3 7.75V3h4.75l8.92 8.92 1.42-1.42 1.41 1.41-2.67 2.67 3.12 3.12c.4.4.4 1.03.01 1.42z"/></svg></span>',
+    vip: '<span class="icon-badge" title="VIP" style="background:#e005b9"><svg width="11" height="11" viewBox="0 0 24 24" fill="#fff"><path d="M12 2L2 9l10 13L22 9 12 2z"/></svg></span>',
+    sub: '<span class="icon-badge" title="Subscriber / Member" style="background:#8205b4"><svg width="11" height="11" viewBox="0 0 24 24" fill="#fff"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></span>'
+  };
+  function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function escJs(s) { return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;'); }
+  function platFullName(p) { return p === 'TW' ? 'Twitch' : (p === 'YT1' ? 'YouTube (Horiz)' : (p === 'YT2' ? 'YouTube (Vert)' : (p === 'KICK' ? 'Kick' : p))); }
+  function badgePrefix(m) {
+    const plat = PLATFORMS[m.platform] || '';
+    if (m.badges && m.badges.length) {
+      return plat + m.badges.map(b => `<img class="tw-badge" src="${b.url}" alt="${escHtml(b.title)}" title="${escHtml(b.title)}">`).join('');
+    }
+    return plat + (m.roles || []).map(r => ICONS[r] || '').join('');
+  }
+  function renderRich(m) {
+    const html = (!m.rich || !m.rich.length)
+      ? escHtml(m.text)
+      : m.rich.map(p => p.t === 'e' ? `<img class="emote" src="${p.url}" alt="${escHtml(p.alt)}" title="${escHtml(p.alt)}">` : escHtml(p.v)).join('');
+    return m.is_action ? `<span class="action-msg" style="color:${m.name_color}">${html}</span>` : html;
+  }
+  function actCategory(badge) {
+    const b = String(badge || '').toUpperCase();
+    if (b.includes('SUPER CHAT') || (b.includes('GIFT') && !b.includes('SUB') && !b.includes('MEMBER')) || b.includes('STICKER') || b.includes('BITS') || b.includes('KICKS')) return 'gifts';
+    if (b.includes('CHANNEL POINT')) return 'cp';
+    if (b.includes('SUB') || b.includes('MEMBER')) return 'subs';
+    if (b.includes('FOLLOW') || b.includes('RAID') || b.includes('SHOUTOUT') || b.includes('STREAK') || b.includes('HYPE')) return 'social';
+    return 'other';
+  }
+</script>
+"""
+
+def build_dock_page(show_act=True):
+    act_block = '<div id="actSection"><div class="act-hdr"><span>ACTIVITY FEED</span><div style="display:flex;align-items:center;gap:6px;"><select id="actFilter" onchange="applyActFilter()"><option value="all">All</option><option value="gifts">Super Chats/Gifts/Kicks</option><option value="cp">Channel Points</option><option value="subs">Subs/Members</option><option value="social">Follows/Raids</option><option value="other">Bot / System</option></select><span class="act-clr" onclick="clearAct()">Clear</span><span class="act-tog" id="actTog" onclick="toggleAct()">Hide</span></div></div><div id="actFeed"><div class="act-empty" id="actEmpty">Waiting for events...</div></div></div>' if show_act else ''
+    return rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
+  :root {{ --chat-font: 13px; --chat-family: sans-serif; --msg-pad: 5px 8px; --ts-disp: none; }}
+  body {{ margin:0; background:#18181b; color:#efeff1; font-family:sans-serif; font-size:13px; display:flex; flex-direction:column; height:100vh; position:relative; overflow:hidden; }}
+  .bar {{ display:flex; gap:4px; padding:4px 6px; background:#0e0e10; border-bottom:1px solid #26262c; align-items:center; flex-wrap:wrap; }}
+  input[type=text], input[type=password], select.cfg-inp {{ flex:1; min-width:0; background:#1f1f23; color:#fff; border:1px solid #333; padding:4px 6px; font-size:11px; border-radius:2px; }}
+  button {{ background:#9147ff; color:#fff; border:none; padding:4px 7px; font-size:11px; font-weight:bold; cursor:pointer; border-radius:2px; }}
+  .disc-btn {{ background:#27272a; color:#a1a1aa; padding:4px 5px; font-size:10px; }} .disc-btn:hover {{ background:#dc2626; color:#fff; }}
+  .swap-btn {{ background:#27272a; color:#e4e4e7; border:1px solid #3f3f46; padding:3px 6px; font-size:11px; }} .swap-btn:hover {{ background:#9147ff; color:#fff; border-color:#a970ff; }}
+  .auto-btn {{ background:#cc0000; }} .auto-btn:hover {{ background:#ff0033; }}
+  .cust-btn {{ background:#27272a; color:#e4e4e7; border:1px solid #3f3f46; padding:3px 7px; font-size:11px; margin-left:auto; }} .cust-btn:hover {{ background:#9147ff; border-color:#a970ff; color:#fff; }}
+  .status-bar {{ display:flex; gap:4px; align-items:center; padding:3px 6px; background:#121216; border-bottom:1px solid #2c2c34; font-size:10.5px; color:#adadb8; flex-wrap:wrap; }}
+  .live-pill {{ display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:3px; background:#1f1f25; font-weight:bold; border:1px solid #2c2c35; }}
+  .live-pill .plat-logo {{ margin-right:0; }}
+  .dot {{ width:7px; height:7px; border-radius:50%; background:#ef4444; box-shadow:0 0 4px rgba(239,68,68,0.65); flex-shrink:0; }}
+  .dot.on {{ background:#22c55e; box-shadow:0 0 5px #22c55e; }}
+  .stat-val {{ cursor:pointer; padding:0 2px; border-radius:2px; color:#f4f4f5; }} .stat-val:hover {{ background:#32323c; color:#fff; }}
+  .uptime-val {{ cursor:pointer; font-size:9.5px; color:#a1a1aa; padding:0 3px; border-left:1px solid #333; margin-left:1px; font-variant-numeric:tabular-nums; }}
+  .uptime-val:hover {{ color:#fff; background:#27272a; border-radius:2px; }}
+  .total-pill {{ background:#23232b; border-color:#4b5563; cursor:pointer; color:#f4f4f5; }} .total-pill:hover {{ border-color:#9147ff; }}
+  .eye-ico {{ display:inline-flex; align-items:center; color:#a1a1aa; }}
+  .act-hdr {{ background:#121215; border-bottom:1px solid #2c2c34; padding:3px 8px; font-size:10px; font-weight:bold; color:#adadb8; display:flex; justify-content:space-between; align-items:center; user-select:none; }}
+  .act-hdr select {{ background:#1f1f23; color:#efeff1; border:1px solid #3f3f46; font-size:9.5px; padding:1px 3px; border-radius:2px; }}
+  .act-tog {{ cursor:pointer; color:#bf94ff; }} .act-clr {{ cursor:pointer; color:#71717a; }} .act-clr:hover {{ color:#f87171; }}
+  #actFeed {{ height:105px; overflow-y:auto; background:#131317; border-bottom:2px solid #2c2c34; display:flex; flex-direction:column; }}
+  .act-empty {{ padding:12px; text-align:center; font-size:11px; color:#71717a; }}
+  .act-row {{ padding:4px 8px; font-size:11.5px; border-bottom:1px solid #1f1f25; display:flex; align-items:center; gap:5px; }}
+  .act-badge {{ font-size:9px; font-weight:bold; padding:1px 4px; border-radius:2px; color:#fff; white-space:nowrap; }}
+  .act-time {{ font-size:9.5px; color:#71717a; margin-left:auto; white-space:nowrap; }}
+  .rep-btn {{ font-size:10px; padding:0 4px; background:#27272a; color:#a1a1aa; border:none; border-radius:2px; cursor:pointer; }}
+  .rep-btn:hover {{ background:#9147ff; color:#fff; }}
+  #raidToast {{ display:none; position:fixed; top:38px; left:8px; right:8px; background:linear-gradient(90deg,#059669,#10b981); color:#fff; padding:8px 10px; border-radius:5px; font-size:12px; font-weight:bold; z-index:40; box-shadow:0 4px 12px rgba(0,0,0,0.7); align-items:center; justify-content:space-between; }}
+  #raidToast button {{ background:#dc2626; color:#fff; font-size:10px; padding:2px 6px; border-radius:3px; }}
+  #userCard {{ display:none; position:fixed; top:68px; left:10px; right:10px; background:#18181b; border:1px solid #9147ff; border-radius:6px; padding:9px; z-index:45; box-shadow:0 6px 18px rgba(0,0,0,0.85); font-size:11.5px; }}
+  .uc-hdr {{ display:flex; align-items:center; gap:8px; margin-bottom:4px; }}
+  .uc-meta {{ font-size:10px; color:#a1a1aa; }}
+  .uc-date {{ font-size:9.5px; font-weight:bold; color:#bf94ff; margin-bottom:3px; text-transform:uppercase; letter-spacing:0.4px; }}
+  .uc-hist {{ max-height:84px; overflow-y:auto; background:#111114; border:1px solid #27272a; border-radius:4px; padding:5px 6px; font-size:10.5px; color:#d4d4d8; margin:5px 0; }}
+  .uc-line {{ padding:2px 0; border-bottom:1px solid #1c1c21; }} .uc-line:last-child {{ border-bottom:none; }}
+  .uc-ts {{ font-size:9.5px; color:#71717a; margin-right:5px; }}
+  .uc-acts {{ display:flex; gap:4px; flex-wrap:wrap; }}
+  #mainArea {{ flex:1; display:flex; flex-direction:row; overflow:hidden; position:relative; }}
+  #feedWrap {{ flex:1; position:relative; display:flex; flex-direction:column; overflow:hidden; min-width:0; }}
+  #feed {{ flex:1; overflow-y:auto; padding:4px 0; display:flex; flex-direction:column; font-size:var(--chat-font); font-family:var(--chat-family); }}
+  #pausePill {{ display:none; position:absolute; bottom:8px; left:50%; transform:translateX(-50%); background:rgba(145,71,255,0.95); color:#fff; font-size:11px; font-weight:bold; padding:4px 12px; border-radius:12px; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,0.6); z-index:15; white-space:nowrap; }}
+  #viewerDock {{ display:flex; flex-direction:row; align-items:stretch; flex-shrink:0; position:relative; z-index:18; }}
+  #viewerTab {{ align-self:center; background:#1f1f27; border:1px solid #3f3f46; border-right:none; border-radius:6px 0 0 6px; padding:8px 4px; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:4px; color:#d4d4d8; box-shadow:-2px 0 8px rgba(0,0,0,0.5); transition:background 0.15s; user-select:none; }}
+  #viewerTab:hover, #viewerTab.open {{ background:#9147ff; color:#fff; border-color:#a970ff; }}
+  .vtab-lbl {{ writing-mode:vertical-rl; transform:rotate(180deg); font-size:10px; font-weight:bold; letter-spacing:0.6px; text-transform:uppercase; }}
+  #viewerDrawer {{ width:160px; background:#121216; border-left:1px solid #2c2c34; display:none; flex-direction:column; overflow:hidden; }}
+  #viewerDrawer.open {{ display:flex; }}
+  .vd-hdr {{ padding:5px 7px; background:#0e0e10; border-bottom:1px solid #26262c; font-size:10px; font-weight:bold; color:#adadb8; letter-spacing:0.4px; }}
+  .vd-body {{ flex:1; overflow-y:auto; padding:5px 6px; display:flex; flex-direction:column; gap:8px; }}
+  .vd-sec-hdr {{ font-size:9.5px; font-weight:bold; color:#e4e4e7; display:flex; align-items:center; gap:4px; padding:2px 4px; background:#19191f; border-radius:3px; border-left:3px solid #71717a; margin-bottom:2px; letter-spacing:0.3px; }}
+  .vd-sec-hdr .plat-logo {{ margin-right:0; }}
+  .vd-cnt {{ margin-left:auto; font-size:9px; color:#d4d4d8; background:#27272a; padding:0 5px; border-radius:8px; }}
+  .vd-empty {{ font-size:10px; color:#71717a; padding:2px 6px; font-style:italic; }}
+  .vd-user {{ font-size:11px; padding:2px 5px; border-radius:3px; cursor:pointer; color:#d4d4d8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:flex; align-items:center; gap:4px; }}
+  .vd-user:hover {{ background:#27272a; color:#fff; }}
+  .msg {{ line-height:1.42; word-wrap:break-word; padding:var(--msg-pad); background:#18181b; transition:opacity 0.6s ease; }}
+  .msg:nth-child(even) {{ background:#202025; }} .msg:hover {{ background:#2c2c34; }}
+  .msg-ts {{ display:var(--ts-disp); font-size:10px; color:#71717a; margin-right:4px; font-variant-numeric:tabular-nums; }}
+  .msg.bot-row {{ opacity:0.85; border-left:2px solid #52525b; }}
+  .msg.mention-row {{ background:rgba(234, 179, 8, 0.16) !important; border-left:3px solid #eab308; }}
+  .msg.first-row {{ background:rgba(20, 184, 166, 0.14) !important; border-left:3px solid #14b8a6; }}
+  .msg.raider-row {{ background:rgba(16, 185, 129, 0.16) !important; border-left:3px solid #10b981; }}
+  .msg.deleted-row {{ opacity:0.45; }} .msg.deleted-row .msg-body {{ text-decoration:line-through; }}
+  .msg.alert-card {{ border-left:4px solid #fff; margin:2px 4px; border-radius:3px; font-weight:500; }}
+  .reply-ctx {{ font-size:10.5px; color:#a1a1aa; margin-bottom:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .qol-pill {{ font-size:9px; font-weight:bold; padding:1px 4px; border-radius:2px; color:#fff; margin-right:4px; vertical-align:middle; letter-spacing:0.3px; }}
+  .qol-new {{ background:#0d9488; }} .qol-raid {{ background:#059669; }}
+  .user.clickable {{ cursor:pointer; }} .user.clickable:hover {{ text-decoration:underline; }}
+  .mod-btns {{ display:none; margin-left:6px; }} .msg:hover .mod-btns, .msg.automod-row .mod-btns, .msg.deleted-row .mod-btns {{ display:inline; }}
+  .mbtn {{ font-size:10px; padding:1px 4px; margin-left:2px; background:#3a3a44; color:#fff; border:none; cursor:pointer; border-radius:2px; }}
+  .mbtn.rep:hover {{ background:#9147ff; }} .mbtn.app {{ background:#15803d; }} .mbtn.undo {{ background:#0284c7; }} .mbtn.del:hover {{ background:#d97706; }} .mbtn.to:hover {{ background:#2563eb; }} .mbtn.ban:hover {{ background:#dc2626; }}
+  .reply-box {{ background:#0e0e10; border-top:1px solid #333; padding:5px 6px; display:flex; flex-direction:column; gap:4px; position:relative; }}
+  #replyBanner {{ display:none; font-size:10.5px; color:#d8b4fe; background:#27272a; padding:2px 6px; border-radius:3px; justify-content:space-between; align-items:center; }}
+  .bottom-ctrl-row {{ display:flex; gap:4px; font-size:10.5px; color:#adadb8; align-items:center; flex-wrap:wrap; }}
+  .send-group {{ display:inline-flex; align-items:center; gap:2px; background:#141418; padding:1px 4px; border-radius:3px; border:1px solid #27272a; }}
+  .send-lbl {{ font-size:9.5px; font-weight:bold; color:#a1a1aa; margin-right:2px; }}
+  .tgt-chk {{ display:inline-flex; align-items:center; gap:1px; cursor:pointer; padding:1px 3px; border-radius:2px; }}
+  .tgt-chk:hover {{ background:#27272a; }}
+  .tgt-chk input {{ margin:0 1px 0 0; }}
+  .tgt-chk .plat-logo {{ margin-right:0; }}
+  .all-pill {{ font-size:9px; font-weight:bold; padding:1px 5px; background:#27272a; color:#a1a1aa; border:1px solid #3f3f46; border-radius:2px; cursor:pointer; margin-left:2px; transition:background 0.15s, color 0.15s; }}
+  .all-pill:hover {{ border-color:#60a5fa; color:#fff; }}
+  .all-pill.on {{ background:#2563eb; color:#fff; border-color:#60a5fa; }}
+  .mod-btns-bottom {{ margin-left:auto; display:flex; gap:3px; align-items:center; }}
+  .mode-btn {{ font-size:9.5px; padding:1px 5px; background:#27272a; color:#d4d4d8; border:1px solid #3f3f46; border-radius:2px; cursor:pointer; }}
+  .mode-btn.on {{ background:#9147ff; color:#fff; border-color:#a970ff; }}
+  .mode-btn.shield.on {{ background:#dc2626; color:#fff; border-color:#f87171; }}
+  .mode-btn.clr:hover {{ background:#dc2626; color:#fff; }}
+  .reply-row {{ display:flex; gap:4px; align-items:center; }}
+  #charCount {{ font-size:10px; color:#71717a; white-space:nowrap; }}
+  .cp-btn {{ background:#2f2f35; color:#fff; padding:3px 5px; display:inline-flex; align-items:center; justify-content:center; border-radius:3px; }} .cp-btn:hover {{ background:#9147ff; }}
+  .cp-btn.tts-on {{ background:#15803d; }}
+  .tts-wrap {{ position:relative; display:inline-flex; align-items:center; }}
+  #ttsVolPop {{ display:none; position:absolute; bottom:28px; left:50%; transform:translateX(-50%); background:#18181b; border:1px solid #9147ff; border-radius:5px; padding:6px 4px; flex-direction:column; align-items:center; gap:4px; z-index:35; box-shadow:0 -4px 12px rgba(0,0,0,0.85); width:26px; }}
+  .tts-wrap.show-vol #ttsVolPop {{ display:flex; }}
+  #ttsVolSlider {{ writing-mode:vertical-lr; direction:rtl; width:14px; height:72px; accent-color:#22c55e; cursor:pointer; margin:0; }}
+  #ttsVolLbl {{ font-size:8.5px; font-weight:bold; color:#d4d4d8; }}
+  .popup-menu {{ display:none; position:absolute; bottom:66px; left:4px; right:4px; max-height:310px; overflow-y:auto; background:#18181b; border:1px solid #9147ff; border-radius:4px; padding:6px; z-index:25; box-shadow:0 -4px 14px rgba(0,0,0,0.85); }}
+  #custMenu {{ top:32px; bottom:auto; left:auto; right:6px; width:min(350px, calc(100vw - 12px)); max-height:calc(100vh - 76px); padding:7px; }}
+  .plat-tabs {{ display:flex; gap:3px; margin:4px 0; border-bottom:1px solid #27272a; padding-bottom:4px; flex-wrap:wrap; }}
+  .ptab {{ font-size:10px; font-weight:bold; padding:2px 6px; background:#23232a; color:#a1a1aa; border:1px solid #333; border-radius:3px; cursor:pointer; display:inline-flex; align-items:center; gap:3px; }}
+  .ptab .plat-logo {{ margin-right:0; }}
+  .ptab:hover {{ color:#fff; border-color:#71717a; }}
+  .ptab.active {{ background:#9147ff; color:#fff; border-color:#a970ff; }}
+  .ptab.kick.active {{ background:#15803d; color:#fff; border-color:#53fc18; }}
+  .ptab.yt.active {{ background:#dc2626; color:#fff; border-color:#ff0033; }}
+  .cust-stack {{ display:flex; flex-direction:column; gap:5px; margin-top:4px; }}
+  .cust-sec {{ background:#121216; border:1px solid #27272a; border-radius:4px; padding:5px 6px; }}
+  .cust-sec-title {{ font-size:9.5px; font-weight:bold; color:#bf94ff; text-transform:uppercase; letter-spacing:0.4px; margin-bottom:4px; display:block; }}
+  .cust-2col {{ display:grid; grid-template-columns:1fr 1fr; gap:3px 8px; font-size:10.5px; }}
+  .cust-chk {{ display:flex; align-items:center; gap:4px; cursor:pointer; color:#e4e4e7; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+  .cust-chk input {{ margin:0; accent-color:#9147ff; }}
+  .conn-row {{ display:flex; flex-direction:column; gap:2px; margin-bottom:5px; }}
+  .conn-lbl {{ font-size:9.5px; color:#a1a1aa; font-weight:bold; }}
+  .mac-edit-row {{ display:flex; align-items:center; gap:4px; padding:3px 5px; background:#19191f; border:1px solid #27272a; border-radius:3px; font-size:10.5px; }}
+  .bot-cmd-row {{ display:flex; align-items:center; justify-content:space-between; gap:4px; padding:3px 5px; border-bottom:1px solid #222228; font-size:10.5px; }}
+  .bot-cmd-row:last-child {{ border-bottom:none; }}
+  .cmd-item {{ padding:5px 7px; border-radius:3px; cursor:pointer; display:flex; flex-direction:column; gap:1px; border-bottom:1px solid #26262c; }}
+  .cmd-item:hover, .cmd-item.sel {{ background:#32264d; }}
+  .cmd-name {{ font-size:11.5px; font-weight:bold; color:#e9d5ff; display:flex; align-items:center; gap:5px; }}
+  .cmd-desc {{ font-size:10px; color:#a1a1aa; }}
+  .cp-grid {{ display:grid; grid-template-columns:repeat(4,1fr); gap:3px; margin-top:4px; }}
+  .cp-item {{ background:#26262c; border:1px solid #333; border-radius:2px; padding:4px 5px; text-align:left; cursor:pointer; color:#fff; display:flex; flex-direction:column; overflow:hidden; }}
+  .cp-title {{ font-size:10px; font-weight:bold; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }} .cp-cost {{ font-size:9px; color:#bf94ff; }}
+  .em-sub-hdr {{ font-size:9.5px; font-weight:bold; color:#a1a1aa; text-transform:uppercase; letter-spacing:0.4px; margin:5px 0 3px; padding-bottom:2px; border-bottom:1px solid #27272a; }}
+  .em-grid {{ display:grid; grid-template-columns:repeat(6,1fr); gap:3px; }}
+  .em-item {{ background:#26262c; border:1px solid #333; border-radius:2px; padding:4px 2px; cursor:pointer; color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; overflow:hidden; }}
+  .em-item:hover {{ border-color:#9147ff; background:#32323a; }}
+  .em-item img {{ height:24px; width:auto; max-width:100%; object-fit:contain; }}
+  .em-code {{ font-size:8.5px; color:#adadb8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; margin-top:2px; }}
+</style></head><body>
+  <div id="raidToast"><span id="raidToastText">🚀 Twitch Raid Started!</span><button onclick="cancelRaid()">Cancel Raid</button></div>
+  <div id="userCard"></div>
+  <div class="bar" id="topBar">
+    <button class="auto-btn" data-ytctrl="1" id="autoYtBtn" title="Auto-find active & scheduled YouTube streams (Horiz & Vert)" onclick="autoFindYT()">Auto</button>
+    <button class="swap-btn" id="swapYtBtn" data-ytctrl="1" title="Swap YouTube Horizontal & Vertical" onclick="swapYT()">⇄</button>
+    <button id="mergeYtBtn" data-ytctrl="1" title="Connect saved YouTube URLs from Settings -> Connections" onclick="connectYT()">Merge</button>
+    <button class="cust-btn" title="Customize Layout, Manage Connections & Macros" onclick="toggleCustomize()">⚙ Settings</button>
+  </div>
+  <div class="status-bar" id="statusBar">
+    <span class="live-pill total-pill" id="pillTOTAL" title="Grand Total Live Viewers (Click to hide/show)" onclick="toggleHideStat('total_v')"><span class="eye-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="stat-val" id="cntTOTAL">-</span></span>
+    <span class="live-pill" id="pillTW" data-plat="TW" title="Twitch Status"><span class="dot" id="dotTW"></span><span class="plat-logo"><svg width="13" height="13" viewBox="0 0 24 24"><path fill="#9147ff" d="M4.265 3 3 6.236v13.223h4.502V21l2.531.85 2.392-2.391h3.658l4.923-4.924V3H4.265zm15.052 10.691-2.813 2.814h-4.502l-2.391 2.391v-2.391H5.813V4.688h13.504v9.003z"/><path fill="#fff" d="M15.38 7.922h1.687v4.922H15.38zm-4.641 0h1.688v4.922h-1.688z"/></svg></span><span class="stat-val" id="cntTW" data-stat="views" title="Click to hide/show Twitch viewers" onclick="toggleHideStat('tw_v')">-</span><span class="uptime-val" id="upTW" data-stat="uptime" title="Click to hide/show Twitch live timer" onclick="toggleHideStat('tw_t')">--:--</span></span>
+    <span class="live-pill" id="pillYT1" data-plat="YT1" title="YouTube (Horizontal) Status"><span class="dot" id="dotYT1"></span><span class="plat-logo"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span class="yt-num">H</span></span><span class="stat-val" id="cntYT1" data-stat="views" title="Click to hide/show YouTube (Horiz) viewers" onclick="toggleHideStat('yt1_v')">-</span><span class="uptime-val" id="upYT1" data-stat="uptime" title="Click to hide/show YouTube (Horiz) live timer" onclick="toggleHideStat('yt1_t')">--:--</span></span>
+    <span class="live-pill" id="pillYT2" data-plat="YT2" title="YouTube (Vertical) Status"><span class="dot" id="dotYT2"></span><span class="plat-logo"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span class="yt-num">V</span></span><span class="stat-val" id="cntYT2" data-stat="views" title="Click to hide/show YouTube (Vert) viewers" onclick="toggleHideStat('yt2_v')">-</span><span class="uptime-val" id="upYT2" data-stat="uptime" title="Click to hide/show YouTube (Vert) live timer" onclick="toggleHideStat('yt2_t')">--:--</span></span>
+    <span class="live-pill" id="pillKICK" data-plat="KICK" title="Kick Status"><span class="dot" id="dotKICK"></span><span class="plat-logo"><svg width="13" height="13" viewBox="0 0 24 24"><rect width="24" height="24" rx="4" fill="#53fc18"/><path fill="#0b0e0f" d="M6 5h4v5l4.5-5H19l-5.5 6.2L19.5 19h-4.7L10 13.5V19H6V5z"/></svg></span><span class="stat-val" id="cntKICK" data-stat="views" title="Click to hide/show Kick viewers" onclick="toggleHideStat('kick_v')">-</span><span class="uptime-val" id="upKICK" data-stat="uptime" title="Click to hide/show Kick live timer" onclick="toggleHideStat('kick_t')">--:--</span></span>
+  </div>
+  {act_block}
+  <div id="mainArea" onclick="closePopups('');closeUserCard()">
+    <div id="feedWrap">
+      <div id="feed" onscroll="checkScroll()"></div>
+      <div id="pausePill" onclick="event.stopPropagation();jumpBottom()">Paused — Jump to latest ↓</div>
+    </div>
+    <div id="viewerDock" onclick="event.stopPropagation()">
+      <div id="viewerTab" title="Toggle Viewer List" onclick="toggleViewerDrawer()"><span>👥</span><span class="vtab-lbl">Viewer List</span></div>
+      <div id="viewerDrawer">
+        <div class="vd-hdr"><span>VIEWER LIST</span></div>
+        <div class="vd-body" id="viewerListBody"></div>
+      </div>
+    </div>
+  </div>
+  <div id="custMenu" class="popup-menu">
+    <div style="font-size:10.5px;font-weight:bold;color:#e4e4e7;display:flex;justify-content:space-between;align-items:center;"><span>⚙ Settings</span><span style="cursor:pointer;padding:0 3px;" onclick="toggleCustomize()">✕</span></div>
+    <div class="plat-tabs">
+      <button type="button" class="ptab active" id="tabSetCust" onclick="switchSettingsTab('cust')">Customize</button>
+      <button type="button" class="ptab" id="tabSetConn" onclick="switchSettingsTab('conn')">Connections</button>
+      <button type="button" class="ptab" id="tabSetMac" onclick="switchSettingsTab('mac')">Macros</button>
+    </div>
+    <div id="paneSetCust" class="cust-stack">
+      <div class="cust-sec">
+        <span class="cust-sec-title">Active Platforms</span>
+        <div class="cust-2col">
+          <label class="cust-chk"><input type="checkbox" id="cfgPlatTW" checked onchange="toggleMasterPlat('TW', this.checked)"> Twitch</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgPlatYT1" checked onchange="toggleMasterPlat('YT1', this.checked)"> YouTube (Horiz)</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgPlatYT2" checked onchange="toggleMasterPlat('YT2', this.checked)"> YouTube (Vert)</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgPlatKICK" checked onchange="toggleMasterPlat('KICK', this.checked)"> Kick</label>
+        </div>
+      </div>
+      <div class="cust-sec">
+        <span class="cust-sec-title">Top Bars &amp; Panels</span>
+        <div class="cust-2col">
+          <label class="cust-chk"><input type="checkbox" id="cfgShowYtBar" checked onchange="saveUiCfg()"> YT Action Bar</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowStatusBar" checked onchange="saveUiCfg()"> Live Status Bar</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowViews" checked onchange="saveUiCfg()"> Platform Viewers</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowTotal" checked onchange="saveUiCfg()"> Total Viewers</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowUptime" checked onchange="saveUiCfg()"> Uptime Timers</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowActFeed" checked onchange="saveUiCfg()"> Activity Feed</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowVList" checked onchange="saveUiCfg()"> Viewer List Tab</label>
+        </div>
+      </div>
+      <div class="cust-sec">
+        <span class="cust-sec-title">Viewer List Sections</span>
+        <div class="cust-2col">
+          <label class="cust-chk"><input type="checkbox" id="cfgVListTW" checked onchange="saveUiCfg()"> Twitch List</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgVListYT1" checked onchange="saveUiCfg()"> YT (Horiz) List</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgVListYT2" checked onchange="saveUiCfg()"> YT (Vert) List</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgVListKICK" checked onchange="saveUiCfg()"> Kick List</label>
+        </div>
+      </div>
+      <div class="cust-sec">
+        <span class="cust-sec-title">Bottom Bar &amp; Tools</span>
+        <div class="cust-2col">
+          <label class="cust-chk"><input type="checkbox" id="cfgShowTargets" checked onchange="saveUiCfg()"> Send-To Checks</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowModBar" checked onchange="saveUiCfg()"> Mod Shortcuts</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowBtnCP" checked onchange="saveUiCfg()"> Channel Points</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowBtnEm" checked onchange="saveUiCfg()"> Emotes Picker</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowBtnMac" checked onchange="saveUiCfg()"> Quick Macros</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowBtnTTS" checked onchange="saveUiCfg()"> Chat TTS</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowCharCnt" checked onchange="saveUiCfg()"> Char Counter</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowTimestamps" onchange="saveUiCfg()"> Timestamps</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgCompactChat" onchange="saveUiCfg()"> Compact Chat</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgMentionChime" onchange="saveUiCfg()"> @Mention Chime</label>
+        </div>
+      </div>
+      <div class="cust-sec">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><span class="cust-sec-title" style="margin:0;">Chat Font &amp; Size</span><span id="cfgFontVal" style="font-size:10px;color:#fff;font-weight:bold;">13px</span></div>
+        <div style="display:flex;gap:5px;align-items:center;">
+          <select id="cfgFontFamily" class="cfg-inp" style="max-width:125px;" onchange="saveUiCfg()">
+            <option value="sans-serif">Default Sans</option>
+            <option value="'Segoe UI', Tahoma, sans-serif">Modern UI</option>
+            <option value="'Trebuchet MS', sans-serif">Rounded</option>
+            <option value="'Consolas', monospace">Monospace</option>
+          </select>
+          <input type="range" id="cfgFontSize" min="11" max="20" value="13" oninput="saveUiCfg()" style="flex:1;accent-color:#9147ff;margin:0;">
+        </div>
+        <div style="margin-top:6px;display:flex;justify-content:flex-end;">
+          <button type="button" class="disc-btn" onclick="resetUiCfg()">Reset Layout</button>
+        </div>
+      </div>
+      <div class="cust-sec">
+        <span class="cust-sec-title">OBS Overlay URL Quick-Copy</span>
+        <div style="display:flex;gap:4px;align-items:center;margin-bottom:4px;font-size:10px;">
+          <span style="color:#a1a1aa;">Font:</span><input type="text" id="ovFont" value="16" style="max-width:34px;text-align:center;">
+          <span style="color:#a1a1aa;">Fade(s):</span><input type="text" id="ovFade" value="0" style="max-width:34px;text-align:center;" title="0 = stay on screen">
+        </div>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <button type="button" style="flex:1;font-size:10px;" onclick="copyOvUrl('vert')">Copy Vertical URL</button>
+          <button type="button" style="flex:1;font-size:10px;" onclick="copyOvUrl('horiz')">Copy Horizontal URL</button>
+          <span id="ovCopyMsg" style="font-size:9.5px;color:#22c55e;"></span>
+        </div>
+      </div>
+    </div>
+    <div id="paneSetConn" class="cust-stack" style="display:none;">
+      <div class="cust-sec">
+        <span class="cust-sec-title">Manual YouTube Stream URLs / IDs</span>
+        <div class="conn-row">
+          <span class="conn-lbl">YouTube (Horizontal)</span>
+          <div style="display:flex;gap:3px;"><input type="text" id="yt1" placeholder="Video URL or ID"><button type="button" class="disc-btn" title="Disconnect" onclick="disconnectYT('yt1')">✕</button></div>
+        </div>
+        <div class="conn-row" style="margin-bottom:4px;">
+          <span class="conn-lbl">YouTube (Vertical)</span>
+          <div style="display:flex;gap:3px;"><input type="text" id="yt2" placeholder="Video URL or ID"><button type="button" class="disc-btn" title="Disconnect" onclick="disconnectYT('yt2')">✕</button></div>
+        </div>
+        <div style="display:flex;gap:4px;"><button type="button" onclick="connectYT()">Merge Streams</button><button type="button" class="auto-btn" onclick="autoFindYT()">Auto-Find</button></div>
+      </div>
+      <div class="cust-sec">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><span class="cust-sec-title" style="margin:0;">Twitch Credentials</span><button type="button" class="disc-btn" title="Reconnect Twitch IRC" onclick="reconnectTwitch()">↻ Reconnect</button></div>
+        <div class="conn-row"><span class="conn-lbl">Twitch Channel</span><input type="text" id="inpTwChan" placeholder="your_channel"></div>
+        <div class="conn-row"><span class="conn-lbl">Twitch OAuth Token (leave blank to keep current)</span><input type="password" id="inpTwTok" placeholder="••••••••••••••••"></div>
+      </div>
+      <div class="cust-sec">
+        <span class="cust-sec-title">Kick Credentials</span>
+        <div class="conn-row"><span class="conn-lbl">Kick Username (Slug)</span><input type="text" id="inpKickChan" placeholder="kick_username"></div>
+        <div class="conn-row"><span class="conn-lbl">Kick Client ID</span><input type="text" id="inpKickCid" placeholder="Client ID"></div>
+        <div class="conn-row"><span class="conn-lbl">Kick Client Secret (leave blank to keep current)</span><input type="password" id="inpKickSec" placeholder="••••••••••••••••"></div>
+        <div style="display:flex;gap:4px;"><button type="button" style="background:#15803d;" onclick="saveConnSettings(true)">Save &amp; Authorize Kick</button></div>
+      </div>
+      <div class="cust-sec">
+        <span class="cust-sec-title">Bot Automation &amp; Filters</span>
+        <div class="conn-row">
+          <span class="conn-lbl">Bot Engine</span>
+          <select id="inpBotPlat" class="cfg-inp">
+            <option value="mixitup">Mix It Up (Local API)</option>
+            <option value="streamerbot">Streamer.bot (Local HTTP)</option>
+            <option value="streamelements">StreamElements / Streamlabs / !commands</option>
+          </select>
+        </div>
+        <div class="conn-row"><span class="conn-lbl">Bot Usernames (comma-separated, auto-fade)</span><input type="text" id="inpBotUsers"></div>
+        <div class="conn-row"><span class="conn-lbl">Ignored Usernames (comma-separated)</span><input type="text" id="inpIgnUsers"></div>
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;"><button type="button" onclick="saveConnSettings(false)">Save &amp; Reload</button><button type="button" class="disc-btn" onclick="sendTestAlert()">Test Alert</button><span id="connSaveMsg" style="font-size:10px;color:#22c55e;"></span></div>
+      </div>
+    </div>
+    <div id="paneSetMac" class="cust-stack" style="display:none;">
+      <div class="cust-sec">
+        <span class="cust-sec-title">Add Custom Quick Macro</span>
+        <div style="display:flex;gap:4px;margin-bottom:4px;">
+          <input type="text" id="newMacLbl" placeholder="Label (e.g. Discord)" style="max-width:110px;">
+          <input type="text" id="newMacTxt" placeholder="Text/Command (e.g. !discord)">
+          <button type="button" onclick="addCustomMacro()">+ Add</button>
+        </div>
+        <div id="macEditList" style="display:flex;flex-direction:column;gap:3px;max-height:110px;overflow-y:auto;"></div>
+      </div>
+      <div class="cust-sec">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><span class="cust-sec-title" style="margin:0;">Import From Connected Bot</span><button type="button" style="font-size:10px;padding:2px 6px;" onclick="pullBotCommands()">↻ Fetch Commands</button></div>
+        <input type="text" id="botCmdSearch" placeholder="Search bot commands..." oninput="renderBotCmdList()" style="width:100%;box-sizing:border-box;margin-bottom:4px;">
+        <div id="botCmdList" style="max-height:125px;overflow-y:auto;background:#0e0e10;border:1px solid #27272a;border-radius:3px;padding:3px;">
+          <div style="font-size:10px;color:#71717a;padding:6px;text-align:center;">Click "Fetch Commands" to pull from your bot.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="cmdMenu" class="popup-menu"></div>
+  <div id="cpMenu" class="popup-menu">
+    <div style="font-size:10px;font-weight:bold;color:#adadb8;display:flex;justify-content:space-between;align-items:center;"><span>Channel Points</span><div style="display:flex;gap:8px;"><span style="cursor:pointer;color:#bf94ff;" title="Reload rewards" onclick="toggleCP(true)">↻</span><span style="cursor:pointer" onclick="toggleCP()">✕</span></div></div>
+    <div class="plat-tabs" id="cpTabs"></div>
+    <div class="cp-grid" id="cpList">Loading...</div>
+  </div>
+  <div id="emMenu" class="popup-menu">
+    <div style="font-size:10px;font-weight:bold;color:#adadb8;display:flex;gap:4px;align-items:center;"><input type="text" id="emSearch" placeholder="Search emotes..." oninput="filterEmotes()"><span style="cursor:pointer;padding:0 4px;" onclick="toggleEmotes()">✕</span></div>
+    <div class="plat-tabs" id="emTabs"></div>
+    <div id="emBody">Loading...</div>
+  </div>
+  <div id="macMenu" class="popup-menu"><div style="font-size:10px;font-weight:bold;color:#adadb8;display:flex;justify-content:space-between;"><span>Quick Chat Macros</span><span style="cursor:pointer" onclick="toggleMacros()">✕</span></div><div class="cp-grid" id="macList">Loading...</div></div>
+  <div class="reply-box">
+    <div id="replyBanner"><span id="replyLabel">Replying...</span><span style="cursor:pointer;font-weight:bold;" onclick="clearReply()">✕</span></div>
+    <div class="bottom-ctrl-row" id="bottomCtrlRow">
+      <div class="send-group" id="sendGroup">
+        <span class="send-lbl">Send to:</span>
+        <label class="tgt-chk" data-plat="TW" title="Send to Twitch"><input type="checkbox" id="sendTW" checked onchange="updateCharCount()"><svg width="13" height="13" viewBox="0 0 24 24"><path fill="#9147ff" d="M4.265 3 3 6.236v13.223h4.502V21l2.531.85 2.392-2.391h3.658l4.923-4.924V3H4.265zm15.052 10.691-2.813 2.814h-4.502l-2.391 2.391v-2.391H5.813V4.688h13.504v9.003z"/><path fill="#fff" d="M15.38 7.922h1.687v4.922H15.38zm-4.641 0h1.688v4.922h-1.688z"/></svg></label>
+        <label class="tgt-chk" data-plat="YT1" title="Send to YouTube (Horizontal)"><input type="checkbox" id="sendYT1" checked onchange="updateCharCount()"><span class="plat-logo"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span class="yt-num">H</span></span></label>
+        <label class="tgt-chk" data-plat="YT2" title="Send to YouTube (Vertical)"><input type="checkbox" id="sendYT2" checked onchange="updateCharCount()"><span class="plat-logo"><svg width="16" height="14" viewBox="0 0 24 24"><path fill="#ff0033" d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"/><path fill="#fff" d="M9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg><span class="yt-num">V</span></span></label>
+        <label class="tgt-chk" data-plat="KICK" title="Send to Kick"><input type="checkbox" id="sendKICK" checked onchange="updateCharCount()"><svg width="13" height="13" viewBox="0 0 24 24"><rect width="24" height="24" rx="4" fill="#53fc18"/><path fill="#0b0e0f" d="M6 5h4v5l4.5-5H19l-5.5 6.2L19.5 19h-4.7L10 13.5V19H6V5z"/></svg></label>
+        <button type="button" id="allTargetsBtn" class="all-pill on" title="Toggle all visible platforms on/off" onclick="toggleAllTargets()">All</button>
+      </div>
+      <div class="mod-btns-bottom" id="modBtnsBottom">
+        <button class="mode-btn shield" id="modeShield" title="Toggle Shield Mode (Twitch)" onclick="toggleMode('shield')">🛡️ Shield</button>
+        <button class="mode-btn" id="modeSlow" title="Toggle Slow Mode (Twitch + Kick)" onclick="toggleMode('slow')">Slow</button>
+        <button class="mode-btn" id="modeEmote" title="Toggle Emote-Only Mode (Twitch + Kick)" onclick="toggleMode('emote')">Emote</button>
+        <button class="mode-btn" id="modeSub" title="Toggle Sub-Only Mode (Twitch + Kick)" onclick="toggleMode('sub')">Sub</button>
+        <button class="mode-btn clr" title="Clear Chat (Twitch + Kick)" onclick="clearTwChat()">Clear</button>
+      </div>
+    </div>
+    <div class="reply-row"><button class="cp-btn" id="btnCP" title="Channel Points" onclick="toggleCP()"><svg width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#d4d4d8" stroke="#71717a" stroke-width="1.5"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="#a1a1aa" stroke-width="0.8" stroke-dasharray="2,1.5"/><text x="12" y="15" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#27272a" font-family="sans-serif">25&cent;</text></svg></button><button class="cp-btn" id="btnEm" title="Emotes" onclick="toggleEmotes()"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#facc15" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.5 2.2 2 3.5 2s2.5-.5 3.5-2" stroke-linecap="round"/><circle cx="9" cy="9.5" r="1" fill="#facc15"/><circle cx="15" cy="9.5" r="1" fill="#facc15"/></svg></button><button class="cp-btn" id="btnMac" title="Quick Macros" onclick="toggleMacros()">⚡</button><div class="tts-wrap" id="ttsWrap" onmouseenter="showTtsVol(true)" onmouseleave="showTtsVol(false)"><div id="ttsVolPop"><span id="ttsVolLbl">100</span><input type="range" id="ttsVolSlider" min="0" max="100" value="100" oninput="onTtsVolChange(this.value)"></div><button class="cp-btn" id="ttsBtn" title="Toggle Chat TTS (Off)" onclick="toggleTTS()">🔇</button></div><span id="charCount"></span><input type="text" id="replyText" placeholder="Send a message, @mention, or /command..." oninput="onChatInput()" onkeydown="onChatKeyDown(event)"><button onclick="sendMsg()">Chat</button></div>
+  </div>
+  <script>
+    const BOT_FADE_MS = {BOT_FADE_SECONDS * 1000};
+    const ALL_SLASH_CMDS = [
+      {{cmd:'/raid', scope:'channel:manage:raids', usage:'/raid [channel]', desc:'Send viewers to another Twitch channel'}},
+      {{cmd:'/unraid', scope:'channel:manage:raids', usage:'/unraid', desc:'Cancel an active outgoing Twitch raid'}},
+      {{cmd:'/shoutout', scope:'moderator:manage:shoutouts', usage:'/shoutout [username]', desc:'Send !so and trigger official Twitch shoutout'}},
+      {{cmd:'/title', scope:'channel:manage:broadcast', usage:'/title [new title]', desc:'Update stream title (Twitch + Kick)'}},
+      {{cmd:'/game', scope:'channel:manage:broadcast', usage:'/game [category]', desc:'Change stream category/game (Twitch + Kick)'}},
+      {{cmd:'/marker', scope:'channel:manage:broadcast', usage:'/marker [note]', desc:'Create a VOD stream marker at current timestamp'}},
+      {{cmd:'/commercial', scope:'channel:edit:commercial', usage:'/commercial [30|60|90|120|180]', desc:'Run a Twitch ad break'}},
+      {{cmd:'/announce', scope:'moderator:manage:announcements', usage:'/announce [message]', desc:'Highlight a message in Twitch chat'}},
+      {{cmd:'/announceblue', scope:'moderator:manage:announcements', usage:'/announceblue [message]', desc:'Blue highlighted Twitch announcement'}},
+      {{cmd:'/announcegreen', scope:'moderator:manage:announcements', usage:'/announcegreen [message]', desc:'Green highlighted Twitch announcement'}},
+      {{cmd:'/announceorange', scope:'moderator:manage:announcements', usage:'/announceorange [message]', desc:'Orange highlighted Twitch announcement'}},
+      {{cmd:'/announcepurple', scope:'moderator:manage:announcements', usage:'/announcepurple [message]', desc:'Purple highlighted Twitch announcement'}},
+      {{cmd:'/shield', scope:'moderator:manage:shield_mode', usage:'/shield', desc:'Activate Twitch Shield Mode'}},
+      {{cmd:'/shieldoff', scope:'moderator:manage:shield_mode', usage:'/shieldoff', desc:'Deactivate Twitch Shield Mode'}},
+      {{cmd:'/slow', scope:'moderator:manage:chat_settings', usage:'/slow [seconds]', desc:'Enable slow mode (Twitch + Kick)'}},
+      {{cmd:'/slowoff', scope:'moderator:manage:chat_settings', usage:'/slowoff', desc:'Disable slow mode (Twitch + Kick)'}},
+      {{cmd:'/emoteonly', scope:'moderator:manage:chat_settings', usage:'/emoteonly', desc:'Restrict chat to emotes only (Twitch + Kick)'}},
+      {{cmd:'/emoteonlyoff', scope:'moderator:manage:chat_settings', usage:'/emoteonlyoff', desc:'Disable emote-only mode (Twitch + Kick)'}},
+      {{cmd:'/subscribers', scope:'moderator:manage:chat_settings', usage:'/subscribers', desc:'Restrict chat to subscribers only (Twitch + Kick)'}},
+      {{cmd:'/subscribersoff', scope:'moderator:manage:chat_settings', usage:'/subscribersoff', desc:'Disable subscriber-only mode (Twitch + Kick)'}},
+      {{cmd:'/followers', scope:'moderator:manage:chat_settings', usage:'/followers [minutes]', desc:'Restrict chat to followers (default 10m)'}},
+      {{cmd:'/followersoff', scope:'moderator:manage:chat_settings', usage:'/followersoff', desc:'Disable follower-only mode'}},
+      {{cmd:'/uniquechat', scope:'moderator:manage:chat_settings', usage:'/uniquechat', desc:'Enable unique-chat (R9K) mode'}},
+      {{cmd:'/uniquechatoff', scope:'moderator:manage:chat_settings', usage:'/uniquechatoff', desc:'Disable unique-chat mode'}},
+      {{cmd:'/clear', scope:'moderator:manage:chat_messages', usage:'/clear', desc:'Clear chat history (Twitch + Kick)'}},
+      {{cmd:'/timeout', scope:'moderator:manage:banned_users', usage:'/timeout [username] [seconds]', desc:'Temporarily ban a user (default 300s)'}},
+      {{cmd:'/ban', scope:'moderator:manage:banned_users', usage:'/ban [username] [reason]', desc:'Permanently ban a user from Twitch chat'}},
+      {{cmd:'/unban', scope:'moderator:manage:banned_users', usage:'/unban [username]', desc:'Lift a ban or timeout on Twitch'}},
+      {{cmd:'/vip', scope:'channel:manage:vips', usage:'/vip [username]', desc:'Grant VIP status to a user'}},
+      {{cmd:'/unvip', scope:'channel:manage:vips', usage:'/unvip [username]', desc:'Revoke VIP status from a user'}},
+      {{cmd:'/mod', scope:'channel:manage:moderators', usage:'/mod [username]', desc:'Promote a user to channel moderator'}},
+      {{cmd:'/unmod', scope:'channel:manage:moderators', usage:'/unmod [username]', desc:'Remove moderator status from a user'}},
+      {{cmd:'/w', scope:'user:manage:whispers', usage:'/w [username] [message]', desc:'Send a Twitch whisper to a user'}}
+    ];
+    let activeSlashCmds = ALL_SLASH_CMDS;
+    let lastMsgId = 0, lastActId = 0, lastStateRev = 0, lastResetId = -1, cpLoaded = false, allRewards = [], activeCpTab = 'TW', emLoaded = false, allEmotes = [], activeEmTab = 'Twitch', macLoaded = false, cachedMacros = [], pulledBotCmds = [], ttsOn = false, ttsVol = 100, ttsVolTimer = null, replyParentId = '', replyParentUser = '', raidToastTimer = null;
+    let acMode = '', acMatches = [], acSelIdx = 0, sentHistory = [], histIdx = -1, recentChatters = [], sessionMsgs = [], unreadCount = 0;
+    let latestStats = {{tw:null, tw_start:null, yt1:null, yt1_start:null, yt2:null, yt2_start:null, kick:null, kick_start:null}};
+    let latestRoster = {{TW:[], YT1:[], YT2:[], KICK:[]}};
+
+    const DEFAULT_CFG = {{
+      plats: {{TW:true, YT1:true, YT2:true, KICK:true}},
+      vlistPlats: {{TW:true, YT1:true, YT2:true, KICK:true}},
+      showYtBar: true,
+      showStatusBar: true,
+      showViews: true,
+      showTotal: true,
+      showUptime: true,
+      showActFeed: true,
+      showVList: true,
+      showTargets: true,
+      showModBar: true,
+      showBtnCP: true,
+      showBtnEm: true,
+      showBtnMac: true,
+      showBtnTTS: true,
+      showCharCnt: true,
+      showTimestamps: false,
+      compactChat: false,
+      mentionChime: false,
+      fontFamily: 'sans-serif',
+      fontSize: 13,
+      hiddenStats: {{}},
+      vlistOpen: false
+    }};
+    let uiCfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
+    try {{
+      const saved = JSON.parse(localStorage.getItem('obsChatUiCfg') || 'null');
+      if (saved && typeof saved === 'object') {{
+        uiCfg = Object.assign({{}}, DEFAULT_CFG, saved);
+        uiCfg.plats = Object.assign({{}}, DEFAULT_CFG.plats, saved.plats || {{}});
+        uiCfg.vlistPlats = Object.assign({{}}, DEFAULT_CFG.vlistPlats, saved.vlistPlats || saved.plats || {{}});
+        uiCfg.hiddenStats = Object.assign({{}}, saved.hiddenStats || {{}});
+      }}
+    }} catch (e) {{}}
+
+    function persistUiCfg() {{
+      try {{ localStorage.setItem('obsChatUiCfg', JSON.stringify(uiCfg)); }} catch (e) {{}}
+    }}
+    function resetUiCfg() {{
+      uiCfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
+      persistUiCfg();
+      syncCfgInputs();
+      applyUiCfg();
+    }}
+    function toggleMasterPlat(plat, checked) {{
+      uiCfg.plats[plat] = !!checked;
+      uiCfg.vlistPlats[plat] = !!checked;
+      const vChk = document.getElementById('cfgVList' + plat);
+      if (vChk) vChk.checked = !!checked;
+      persistUiCfg();
+      applyUiCfg();
+    }}
+    function applyUiCfg() {{
+      document.documentElement.style.setProperty('--chat-font', uiCfg.fontSize + 'px');
+      document.documentElement.style.setProperty('--chat-family', uiCfg.fontFamily || 'sans-serif');
+      document.documentElement.style.setProperty('--msg-pad', uiCfg.compactChat ? '2px 8px' : '5px 8px');
+      document.documentElement.style.setProperty('--ts-disp', uiCfg.showTimestamps ? 'inline' : 'none');
+      const fVal = document.getElementById('cfgFontVal');
+      if (fVal) fVal.textContent = uiCfg.fontSize + 'px';
+      ['TW', 'YT1', 'YT2', 'KICK'].forEach(p => {{
+        const on = !!uiCfg.plats[p];
+        document.querySelectorAll(`[data-plat="${{p}}"]`).forEach(el => {{ el.style.display = on ? '' : 'none'; }});
+        const chk = document.getElementById('send' + p);
+        if (chk && !on) chk.checked = false;
+      }});
+      const anyYt = (uiCfg.plats.YT1 || uiCfg.plats.YT2) && uiCfg.showYtBar;
+      document.querySelectorAll('[data-ytctrl="1"]').forEach(el => {{
+        const p = el.getAttribute('data-plat');
+        el.style.display = (anyYt && (!p || uiCfg.plats[p])) ? '' : 'none';
+      }});
+      const swBtn = document.getElementById('swapYtBtn');
+      if (swBtn) swBtn.style.display = (uiCfg.plats.YT1 && uiCfg.plats.YT2 && uiCfg.showYtBar) ? '' : 'none';
+      const stBar = document.getElementById('statusBar');
+      if (stBar) stBar.style.display = uiCfg.showStatusBar ? 'flex' : 'none';
+      const actSec = document.getElementById('actSection');
+      if (actSec) actSec.style.display = uiCfg.showActFeed ? '' : 'none';
+      document.querySelectorAll('[data-stat="views"]').forEach(el => {{ el.style.display = uiCfg.showViews ? '' : 'none'; }});
+      document.querySelectorAll('[data-stat="uptime"]').forEach(el => {{ el.style.display = uiCfg.showUptime ? '' : 'none'; }});
+      const totPill = document.getElementById('pillTOTAL');
+      if (totPill) totPill.style.display = uiCfg.showTotal ? '' : 'none';
+      const anyVListPlat = ['TW','YT1','YT2','KICK'].some(p => uiCfg.plats[p] && uiCfg.vlistPlats[p]);
+      const vTab = document.getElementById('viewerTab'), vDraw = document.getElementById('viewerDrawer');
+      if (!uiCfg.showVList || !anyVListPlat) {{
+        if (vTab) {{ vTab.style.display = 'none'; vTab.classList.remove('open'); }}
+        if (vDraw) vDraw.classList.remove('open');
+      }} else {{
+        if (vTab) {{ vTab.style.display = 'flex'; vTab.classList.toggle('open', !!uiCfg.vlistOpen); }}
+        if (vDraw) vDraw.classList.toggle('open', !!uiCfg.vlistOpen);
+      }}
+      const sGrp = document.getElementById('sendGroup');
+      if (sGrp) sGrp.style.display = uiCfg.showTargets ? 'inline-flex' : 'none';
+      const mBot = document.getElementById('modBtnsBottom');
+      if (mBot) mBot.style.display = uiCfg.showModBar ? 'flex' : 'none';
+      const bCtrl = document.getElementById('bottomCtrlRow');
+      if (bCtrl) bCtrl.style.display = (uiCfg.showTargets || uiCfg.showModBar) ? 'flex' : 'none';
+      document.getElementById('btnCP').style.display = uiCfg.showBtnCP ? 'inline-flex' : 'none';
+      document.getElementById('btnEm').style.display = uiCfg.showBtnEm ? 'inline-flex' : 'none';
+      document.getElementById('btnMac').style.display = uiCfg.showBtnMac ? 'inline-flex' : 'none';
+      document.getElementById('ttsWrap').style.display = uiCfg.showBtnTTS ? 'inline-flex' : 'none';
+      document.getElementById('charCount').style.display = uiCfg.showCharCnt ? '' : 'none';
+      renderStatsUI();
+      renderViewerDrawer();
+      updateCharCount();
+    }}
+    function syncCfgInputs() {{
+      document.getElementById('cfgPlatTW').checked = !!uiCfg.plats.TW;
+      document.getElementById('cfgPlatYT1').checked = !!uiCfg.plats.YT1;
+      document.getElementById('cfgPlatYT2').checked = !!uiCfg.plats.YT2;
+      document.getElementById('cfgPlatKICK').checked = !!uiCfg.plats.KICK;
+      document.getElementById('cfgVListTW').checked = !!uiCfg.vlistPlats.TW;
+      document.getElementById('cfgVListYT1').checked = !!uiCfg.vlistPlats.YT1;
+      document.getElementById('cfgVListYT2').checked = !!uiCfg.vlistPlats.YT2;
+      document.getElementById('cfgVListKICK').checked = !!uiCfg.vlistPlats.KICK;
+      document.getElementById('cfgShowYtBar').checked = !!uiCfg.showYtBar;
+      document.getElementById('cfgShowStatusBar').checked = !!uiCfg.showStatusBar;
+      document.getElementById('cfgShowViews').checked = !!uiCfg.showViews;
+      document.getElementById('cfgShowTotal').checked = !!uiCfg.showTotal;
+      document.getElementById('cfgShowUptime').checked = !!uiCfg.showUptime;
+      document.getElementById('cfgShowActFeed').checked = !!uiCfg.showActFeed;
+      document.getElementById('cfgShowVList').checked = !!uiCfg.showVList;
+      document.getElementById('cfgShowTargets').checked = !!uiCfg.showTargets;
+      document.getElementById('cfgShowModBar').checked = !!uiCfg.showModBar;
+      document.getElementById('cfgShowBtnCP').checked = !!uiCfg.showBtnCP;
+      document.getElementById('cfgShowBtnEm').checked = !!uiCfg.showBtnEm;
+      document.getElementById('cfgShowBtnMac').checked = !!uiCfg.showBtnMac;
+      document.getElementById('cfgShowBtnTTS').checked = !!uiCfg.showBtnTTS;
+      document.getElementById('cfgShowCharCnt').checked = !!uiCfg.showCharCnt;
+      document.getElementById('cfgShowTimestamps').checked = !!uiCfg.showTimestamps;
+      document.getElementById('cfgCompactChat').checked = !!uiCfg.compactChat;
+      document.getElementById('cfgMentionChime').checked = !!uiCfg.mentionChime;
+      document.getElementById('cfgFontFamily').value = uiCfg.fontFamily || 'sans-serif';
+      document.getElementById('cfgFontSize').value = uiCfg.fontSize || 13;
+    }}
+    function saveUiCfg() {{
+      uiCfg.plats.TW = document.getElementById('cfgPlatTW').checked;
+      uiCfg.plats.YT1 = document.getElementById('cfgPlatYT1').checked;
+      uiCfg.plats.YT2 = document.getElementById('cfgPlatYT2').checked;
+      uiCfg.plats.KICK = document.getElementById('cfgPlatKICK').checked;
+      uiCfg.vlistPlats.TW = document.getElementById('cfgVListTW').checked;
+      uiCfg.vlistPlats.YT1 = document.getElementById('cfgVListYT1').checked;
+      uiCfg.vlistPlats.YT2 = document.getElementById('cfgVListYT2').checked;
+      uiCfg.vlistPlats.KICK = document.getElementById('cfgVListKICK').checked;
+      uiCfg.showYtBar = document.getElementById('cfgShowYtBar').checked;
+      uiCfg.showStatusBar = document.getElementById('cfgShowStatusBar').checked;
+      uiCfg.showViews = document.getElementById('cfgShowViews').checked;
+      uiCfg.showTotal = document.getElementById('cfgShowTotal').checked;
+      uiCfg.showUptime = document.getElementById('cfgShowUptime').checked;
+      uiCfg.showActFeed = document.getElementById('cfgShowActFeed').checked;
+      uiCfg.showVList = document.getElementById('cfgShowVList').checked;
+      uiCfg.showTargets = document.getElementById('cfgShowTargets').checked;
+      uiCfg.showModBar = document.getElementById('cfgShowModBar').checked;
+      uiCfg.showBtnCP = document.getElementById('cfgShowBtnCP').checked;
+      uiCfg.showBtnEm = document.getElementById('cfgShowBtnEm').checked;
+      uiCfg.showBtnMac = document.getElementById('cfgShowBtnMac').checked;
+      uiCfg.showBtnTTS = document.getElementById('cfgShowBtnTTS').checked;
+      uiCfg.showCharCnt = document.getElementById('cfgShowCharCnt').checked;
+      uiCfg.showTimestamps = document.getElementById('cfgShowTimestamps').checked;
+      uiCfg.compactChat = document.getElementById('cfgCompactChat').checked;
+      uiCfg.mentionChime = document.getElementById('cfgMentionChime').checked;
+      uiCfg.fontFamily = document.getElementById('cfgFontFamily').value || 'sans-serif';
+      uiCfg.fontSize = Number(document.getElementById('cfgFontSize').value || 13);
+      persistUiCfg();
+      applyUiCfg();
+    }}
+    function copyOvUrl(kind) {{
+      const f = Number(document.getElementById('ovFont').value || 16);
+      const fd = Number(document.getElementById('ovFade').value || 0);
+      const hidden = ['TW','YT1','YT2','KICK'].filter(p => !uiCfg.plats[p]);
+      const base = location.origin + (kind === 'vert' ? '/overlay' : '/overlay_h');
+      const qs = new URLSearchParams();
+      if (f > 0) qs.set('font', String(f));
+      if (kind === 'vert' && fd > 0) qs.set('fade', String(fd));
+      if (hidden.length) qs.set('hide', hidden.join(','));
+      const full = base + (qs.toString() ? ('?' + qs.toString()) : '');
+      navigator.clipboard.writeText(full).catch(() => {{}});
+      const el = document.getElementById('ovCopyMsg');
+      if (el) {{ el.textContent = 'Copied!'; setTimeout(() => {{ el.textContent = ''; }}, 2000); }}
+    }}
+    function switchSettingsTab(tab) {{
+      document.getElementById('tabSetCust').classList.toggle('active', tab === 'cust');
+      document.getElementById('tabSetConn').classList.toggle('active', tab === 'conn');
+      document.getElementById('tabSetMac').classList.toggle('active', tab === 'mac');
+      document.getElementById('paneSetCust').style.display = tab === 'cust' ? 'flex' : 'none';
+      document.getElementById('paneSetConn').style.display = tab === 'conn' ? 'flex' : 'none';
+      document.getElementById('paneSetMac').style.display = tab === 'mac' ? 'flex' : 'none';
+      if (tab === 'conn') loadConnSettings();
+      if (tab === 'mac') loadMacroEditor();
+    }}
+    async function loadConnSettings() {{
+      try {{
+        const c = await (await fetch('/config')).json();
+        document.getElementById('inpTwChan').value = c.twitch_channel || '';
+        document.getElementById('inpKickChan').value = c.kick_channel || '';
+        document.getElementById('inpKickCid').value = c.kick_client_id || '';
+        document.getElementById('inpBotPlat').value = c.bot_platform || 'mixitup';
+        document.getElementById('inpBotUsers').value = (c.bot_users || []).join(', ');
+        document.getElementById('inpIgnUsers').value = (c.ignored_users || []).join(', ');
+        if (c.yt1) document.getElementById('yt1').value = c.yt1;
+        if (c.yt2) document.getElementById('yt2').value = c.yt2;
+      }} catch (e) {{}}
+    }}
+    async function saveConnSettings(openKickAuth) {{
+      const payload = {{
+        twitch_channel: document.getElementById('inpTwChan').value.trim(),
+        twitch_token: document.getElementById('inpTwTok').value.trim(),
+        kick_channel: document.getElementById('inpKickChan').value.trim(),
+        kick_client_id: document.getElementById('inpKickCid').value.trim(),
+        kick_client_secret: document.getElementById('inpKickSec').value.trim(),
+        bot_platform: document.getElementById('inpBotPlat').value,
+        bot_users: document.getElementById('inpBotUsers').value,
+        ignored_users: document.getElementById('inpIgnUsers').value
+      }};
+      const res = await (await fetch('/config', {{method:'POST', body:JSON.stringify(payload)}})).json();
+      document.getElementById('inpTwTok').value = '';
+      document.getElementById('inpKickSec').value = '';
+      cpLoaded = false; emLoaded = false;
+      const msg = document.getElementById('connSaveMsg');
+      if (msg) {{ msg.textContent = res.ok ? 'Saved!' : 'Error'; setTimeout(() => {{ msg.textContent = ''; }}, 3000); }}
+      if (openKickAuth) window.open('/kick_auth', '_blank');
+    }}
+    async function reconnectTwitch() {{
+      await fetch('/reconnect_tw', {{method:'POST', body:'{{}}'}});
+      const msg = document.getElementById('connSaveMsg');
+      if (msg) {{ msg.textContent = 'Reconnecting Twitch...'; setTimeout(() => {{ msg.textContent = ''; }}, 3000); }}
+    }}
+    function sendTestAlert() {{
+      fetch('/test_alert', {{method:'POST', body:'{{}}'}});
+    }}
+    async function loadMacroEditor() {{
+      cachedMacros = await (await fetch('/macros')).json();
+      renderMacroEditorList();
+    }}
+    function renderMacroEditorList() {{
+      const box = document.getElementById('macEditList');
+      if (!box) return;
+      if (!cachedMacros.length) {{ box.innerHTML = '<div style="font-size:10px;color:#71717a;">No macros yet.</div>'; return; }}
+      box.innerHTML = cachedMacros.map((m, i) => `<div class="mac-edit-row"><strong style="color:#e9d5ff;">${{escHtml(m.label)}}</strong><span style="color:#a1a1aa;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(m.text)}}</span><span style="cursor:pointer;color:#f87171;font-weight:bold;padding:0 3px;" title="Remove macro" onclick="deleteMacro(${{i}})">✕</span></div>`).join('');
+    }}
+    async function saveMacroList(list) {{
+      cachedMacros = list;
+      macLoaded = false;
+      await fetch('/macros', {{method:'POST', body:JSON.stringify({{macros: list}})}});
+      renderMacroEditorList();
+    }}
+    function addCustomMacro() {{
+      const l = document.getElementById('newMacLbl').value.trim();
+      const t = document.getElementById('newMacTxt').value.trim();
+      if (!l || !t) return;
+      document.getElementById('newMacLbl').value = '';
+      document.getElementById('newMacTxt').value = '';
+      saveMacroList([...cachedMacros, {{label: l, text: t}}]);
+    }}
+    function deleteMacro(idx) {{
+      saveMacroList(cachedMacros.filter((_, i) => i !== idx));
+    }}
+    async function pullBotCommands() {{
+      const box = document.getElementById('botCmdList');
+      box.innerHTML = '<div style="font-size:10px;color:#adadb8;padding:6px;text-align:center;">Fetching commands from bot...</div>';
+      try {{
+        const res = await (await fetch('/bot_commands')).json();
+        if (res.error) {{
+          box.innerHTML = `<div style="font-size:10px;color:#f87171;padding:6px;">${{escHtml(res.error)}}</div>`;
+          return;
+        }}
+        pulledBotCmds = res.commands || [];
+        renderBotCmdList();
+      }} catch (e) {{
+        box.innerHTML = '<div style="font-size:10px;color:#f87171;padding:6px;">Could not connect to bot API.</div>';
+      }}
+    }}
+    function renderBotCmdList() {{
+      const box = document.getElementById('botCmdList');
+      const q = (document.getElementById('botCmdSearch').value || '').trim().toLowerCase();
+      const items = (q ? pulledBotCmds.filter(c => c.label.toLowerCase().includes(q) || c.text.toLowerCase().includes(q)) : pulledBotCmds).slice(0, 60);
+      if (!items.length) {{
+        box.innerHTML = '<div style="font-size:10px;color:#71717a;padding:6px;text-align:center;">No matching bot commands found.</div>';
+        return;
+      }}
+      box.innerHTML = items.map(c => `<div class="bot-cmd-row"><div style="min-width:0;flex:1;"><strong style="color:#e4e4e7;">${{escHtml(c.label)}}</strong> <span style="color:#a1a1aa;font-size:9.5px;">(${{escHtml(c.text)}})</span></div><button type="button" style="font-size:9.5px;padding:2px 6px;" onclick="importBotMacro('${{escJs(c.label)}}','${{escJs(c.text)}}')">+ Add</button></div>`).join('');
+    }}
+    function importBotMacro(lbl, txt) {{
+      if (cachedMacros.some(m => m.text.toLowerCase() === txt.toLowerCase())) return;
+      saveMacroList([...cachedMacros, {{label: lbl, text: txt}}]);
+    }}
+    function toggleCustomize() {{
+      closePopups('custMenu');
+      const m = document.getElementById('custMenu');
+      const open = m.style.display === 'block';
+      if (!open) syncCfgInputs();
+      m.style.display = open ? 'none' : 'block';
+    }}
+    function toggleHideStat(key) {{
+      uiCfg.hiddenStats[key] = !uiCfg.hiddenStats[key];
+      persistUiCfg();
+      renderStatsUI();
+    }}
+    function fmtUptime(startEpoch) {{
+      if (!startEpoch) return '--:--';
+      const sec = Math.max(0, Math.floor(Date.now() / 1000) - Number(startEpoch));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      const pad = n => String(n).padStart(2, '0');
+      return h > 0 ? `${{h}}:${{pad(m)}}:${{pad(s)}}` : `${{pad(m)}}:${{pad(s)}}`;
+    }}
+    function renderStatsUI() {{
+      const s = latestStats;
+      const map = [
+        {{p:'TW', vKey:'tw', sKey:'tw_start', hv:'tw_v', ht:'tw_t', dot:'dotTW', cnt:'cntTW', up:'upTW'}},
+        {{p:'YT1', vKey:'yt1', sKey:'yt1_start', hv:'yt1_v', ht:'yt1_t', dot:'dotYT1', cnt:'cntYT1', up:'upYT1'}},
+        {{p:'YT2', vKey:'yt2', sKey:'yt2_start', hv:'yt2_v', ht:'yt2_t', dot:'dotYT2', cnt:'cntYT2', up:'upYT2'}},
+        {{p:'KICK', vKey:'kick', sKey:'kick_start', hv:'kick_v', ht:'kick_t', dot:'dotKICK', cnt:'cntKICK', up:'upKICK'}}
+      ];
+      let grandTotal = 0, anyLive = false;
+      for (const item of map) {{
+        const isLive = s[item.vKey] !== null && s[item.vKey] !== undefined;
+        const dotEl = document.getElementById(item.dot);
+        if (dotEl) dotEl.classList.toggle('on', isLive);
+        const cntEl = document.getElementById(item.cnt);
+        if (cntEl) cntEl.textContent = uiCfg.hiddenStats[item.hv] ? '---' : (isLive ? s[item.vKey] : '-');
+        const upEl = document.getElementById(item.up);
+        if (upEl) upEl.textContent = uiCfg.hiddenStats[item.ht] ? '---' : (isLive ? fmtUptime(s[item.sKey]) : '--:--');
+        if (isLive && uiCfg.plats[item.p]) {{
+          grandTotal += Number(s[item.vKey] || 0);
+          anyLive = true;
+        }}
+      }}
+      const totEl = document.getElementById('cntTOTAL');
+      if (totEl) totEl.textContent = uiCfg.hiddenStats['total_v'] ? '---' : (anyLive ? grandTotal : '-');
+    }}
+    setInterval(renderStatsUI, 1000);
+
+    function toggleViewerDrawer() {{
+      uiCfg.vlistOpen = !uiCfg.vlistOpen;
+      persistUiCfg();
+      const anyV = ['TW','YT1','YT2','KICK'].some(p => uiCfg.plats[p] && uiCfg.vlistPlats[p]);
+      const vTab = document.getElementById('viewerTab'), vDraw = document.getElementById('viewerDrawer');
+      if (vDraw) vDraw.classList.toggle('open', uiCfg.vlistOpen && uiCfg.showVList && anyV);
+      if (vTab) vTab.classList.toggle('open', uiCfg.vlistOpen && uiCfg.showVList && anyV);
+      if (uiCfg.vlistOpen) fetchViewers();
+    }}
+    function renderViewerDrawer() {{
+      const body = document.getElementById('viewerListBody');
+      if (!body) return;
+      const order = [
+        {{key:'TW', label:'TWITCH', color:'#9147ff'}},
+        {{key:'YT1', label:'YOUTUBE (HORIZ)', color:'#ff0033'}},
+        {{key:'YT2', label:'YOUTUBE (VERT)', color:'#ff0033'}},
+        {{key:'KICK', label:'KICK', color:'#53fc18'}}
+      ];
+      let html = '';
+      for (const sec of order) {{
+        if (!uiCfg.plats[sec.key] || !uiCfg.vlistPlats[sec.key]) continue;
+        const list = latestRoster[sec.key] || [];
+        const rows = list.length
+          ? list.map(u => `<div class="vd-user" title="Click for user card" onclick="openUserCard('${{sec.key}}','${{escJs(u.login)}}','${{escJs(u.user)}}','${{escJs(u.user_id)}}','')">${{escHtml(u.user)}}</div>`).join('')
+          : '<div class="vd-empty">No chatters yet</div>';
+        html += `<div><div class="vd-sec-hdr" style="border-left-color:${{sec.color}}">${{PLATFORMS[sec.key]||''}}<span>${{sec.label}}</span><span class="vd-cnt">${{list.length}}</span></div>${{rows}}</div>`;
+      }}
+      body.innerHTML = html || '<div class="vd-empty">All viewer sections hidden.</div>';
+    }}
+    async function fetchViewers() {{
+      if (!uiCfg.showVList) return;
+      try {{
+        latestRoster = await (await fetch('/viewers')).json();
+        renderViewerDrawer();
+      }} catch (e) {{}}
+    }}
+    setInterval(() => {{ if (uiCfg.vlistOpen && uiCfg.showVList && !document.hidden) fetchViewers(); }}, 8000);
+
+    function toggleAllTargets() {{
+      const ids = ['TW', 'YT1', 'YT2', 'KICK'].filter(p => uiCfg.plats[p]).map(p => 'send' + p);
+      const anyUnchecked = ids.some(id => !document.getElementById(id).checked);
+      ids.forEach(id => {{ document.getElementById(id).checked = anyUnchecked; }});
+      updateCharCount();
+    }}
+    function playMentionChime() {{
+      if (!uiCfg.mentionChime) return;
+      try {{
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.type = 'sine'; osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.19);
+      }} catch (e) {{}}
+    }}
+    syncCfgInputs();
+    applyUiCfg();
+
+    (async function loadScopes() {{
+      try {{
+        const sc = await (await fetch('/scopes')).json();
+        if (Array.isArray(sc) && sc.length) {{
+          const scSet = new Set(sc);
+          activeSlashCmds = ALL_SLASH_CMDS.filter(c => !c.scope || scSet.has(c.scope));
+        }}
+      }} catch (e) {{}}
+    }})();
+
+    setInterval(() => {{
+      const now = Date.now();
+      document.querySelectorAll('#feed .msg[data-expires]').forEach(el => {{
+        const exp = Number(el.dataset.expires || 0);
+        if (exp && now >= exp) {{
+          el.removeAttribute('data-expires');
+          el.style.opacity = '0';
+          setTimeout(() => {{ if (el.isConnected) el.remove(); }}, 650);
+        }}
+      }});
+    }}, 1000);
+
+    function trackChatter(name, platform) {{
+      const clean = String(name || '').replace(/^@/, '').trim();
+      if (!clean) return;
+      recentChatters = [{{name: clean, platform: platform || 'TW'}}, ...recentChatters.filter(u => u.name.toLowerCase() !== clean.toLowerCase())].slice(0, 100);
+    }}
+    function updateCharCount() {{
+      const enabledIds = ['TW', 'YT1', 'YT2', 'KICK'].filter(p => uiCfg.plats[p]).map(p => 'send' + p);
+      const allBtn = document.getElementById('allTargetsBtn');
+      if (allBtn) allBtn.classList.toggle('on', enabledIds.length > 0 && enabledIds.every(id => document.getElementById(id).checked));
+      const len = document.getElementById('replyText').value.length;
+      const ytActive = uiCfg.showTargets
+        ? (document.getElementById('sendYT1').checked || document.getElementById('sendYT2').checked)
+        : (uiCfg.plats.YT1 || uiCfg.plats.YT2);
+      const limit = ytActive ? 200 : 500;
+      const el = document.getElementById('charCount');
+      if (!len) {{ el.textContent = ''; return; }}
+      el.textContent = `${{len}}/${{limit}}`;
+      el.style.color = len > limit ? '#f87171' : (len > limit * 0.85 ? '#facc15' : '#71717a');
+    }}
+    function onChatInput() {{
+      updateCharCount();
+      const val = document.getElementById('replyText').value;
+      const menu = document.getElementById('cmdMenu');
+      if (val.startsWith('/') && !val.includes(' ')) {{
+        const q = val.toLowerCase();
+        acMode = 'cmd';
+        acMatches = activeSlashCmds.filter(c => c.cmd.startsWith(q));
+        acSelIdx = 0;
+        if (acMatches.length) {{ closePopups('cmdMenu'); menu.style.display = 'block'; renderAcMenu(); return; }}
+      }}
+      const m = val.match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/);
+      if (m && recentChatters.length) {{
+        const q = m[1].toLowerCase();
+        acMode = 'user';
+        acMatches = (q ? recentChatters.filter(u => u.name.toLowerCase().startsWith(q)) : recentChatters).slice(0, 12);
+        acSelIdx = 0;
+        if (acMatches.length) {{ closePopups('cmdMenu'); menu.style.display = 'block'; renderAcMenu(); return; }}
+      }}
+      menu.style.display = 'none';
+      acMode = '';
+      acMatches = [];
+    }}
+    function renderAcMenu() {{
+      const menu = document.getElementById('cmdMenu');
+      if (acMode === 'cmd') {{
+        menu.innerHTML = '<div style="font-size:9.5px;font-weight:bold;color:#adadb8;padding:2px 6px;">CHAT COMMANDS (↑/↓ & Enter/Click)</div>' +
+          acMatches.map((c, i) => `<div class="cmd-item ${{i === acSelIdx ? 'sel' : ''}}" onclick="pickAcItem(${{i}})"><span class="cmd-name">${{escHtml(c.usage)}}</span><span class="cmd-desc">${{escHtml(c.desc)}}</span></div>`).join('');
+      }} else if (acMode === 'user') {{
+        menu.innerHTML = '<div style="font-size:9.5px;font-weight:bold;color:#adadb8;padding:2px 6px;">MENTION CHATTER (↑/↓ & Enter/Click)</div>' +
+          acMatches.map((u, i) => `<div class="cmd-item ${{i === acSelIdx ? 'sel' : ''}}" onclick="pickAcItem(${{i}})"><span class="cmd-name">${{PLATFORMS[u.platform]||''}}@${{escHtml(u.name)}}</span></div>`).join('');
+      }}
+    }}
+    function pickAcItem(idx) {{
+      const item = acMatches[idx];
+      if (!item) return;
+      const inp = document.getElementById('replyText');
+      if (acMode === 'cmd') {{
+        const needsArg = item.usage.includes('[');
+        inp.value = item.cmd + (needsArg ? ' ' : '');
+      }} else if (acMode === 'user') {{
+        inp.value = inp.value.replace(/(?:^|\s)@([a-zA-Z0-9_-]*)$/, (full) => (full.startsWith(' ') ? ' ' : '') + '@' + item.name + ' ');
+      }}
+      document.getElementById('cmdMenu').style.display = 'none';
+      acMode = '';
+      acMatches = [];
+      updateCharCount();
+      inp.focus();
+    }}
+    function onChatKeyDown(e) {{
+      const menuOpen = document.getElementById('cmdMenu').style.display === 'block' && acMatches.length > 0;
+      if (menuOpen) {{
+        if (e.key === 'ArrowDown') {{ e.preventDefault(); acSelIdx = (acSelIdx + 1) % acMatches.length; renderAcMenu(); return; }}
+        if (e.key === 'ArrowUp') {{ e.preventDefault(); acSelIdx = (acSelIdx - 1 + acMatches.length) % acMatches.length; renderAcMenu(); return; }}
+        if (e.key === 'Tab') {{ e.preventDefault(); pickAcItem(acSelIdx); return; }}
+        if (e.key === 'Escape') {{ e.preventDefault(); document.getElementById('cmdMenu').style.display = 'none'; acMode = ''; return; }}
+        if (e.key === 'Enter') {{
+          if (acMode === 'user') {{ e.preventDefault(); pickAcItem(acSelIdx); return; }}
+          const cur = document.getElementById('replyText').value.trim().toLowerCase();
+          if (acMatches[acSelIdx].cmd !== cur) {{ e.preventDefault(); pickAcItem(acSelIdx); return; }}
+        }}
+      }}
+      if (e.key === 'ArrowUp' && !e.target.value && sentHistory.length) {{
+        e.preventDefault();
+        histIdx = Math.min(histIdx + 1, sentHistory.length - 1);
+        e.target.value = sentHistory[histIdx];
+        updateCharCount();
+        return;
+      }}
+      if (e.key === 'ArrowDown' && histIdx >= 0) {{
+        e.preventDefault();
+        histIdx--;
+        e.target.value = histIdx >= 0 ? sentHistory[histIdx] : '';
+        updateCharCount();
+        return;
+      }}
+      if (e.key === 'Enter') sendMsg();
+    }}
+    async function openUserCard(platform, login, displayUser, userId, msgId) {{
+      const card = document.getElementById('userCard');
+      const clean = (login || displayUser).replace(/^@/, '');
+      const logs = sessionMsgs.filter(x => (x.login || x.user).toLowerCase() === clean.toLowerCase()).slice(-6);
+      const dateLbl = logs.length && logs[logs.length - 1].date ? logs[logs.length - 1].date : 'Today';
+      const histHtml = logs.length
+        ? `<div class="uc-date">${{escHtml(dateLbl)}}</div>` + logs.map(x => `<div class="uc-line"><span class="uc-ts">${{escHtml(x.ts || '')}}</span>${{escHtml(x.text)}}</div>`).join('')
+        : '<div style="color:#71717a;">No recent messages cached.</div>';
+      const safeUser = escJs(displayUser);
+      const safeLogin = escJs(clean);
+      card.innerHTML = `<div class="uc-hdr"><div style="flex:1;"><strong>${{escHtml(displayUser)}}</strong> <span class="uc-meta">(${{escHtml(platFullName(platform))}})</span><div class="uc-meta" id="ucSubMeta">Loading profile...</div></div><span style="cursor:pointer;font-weight:bold;" onclick="closeUserCard()">✕</span></div><div class="uc-hist">${{histHtml}}</div><div class="uc-acts"><button class="mbtn rep" onclick="replyToUser('${{safeUser}}','${{platform}}','${{escJs(msgId)}}');closeUserCard()">@ Reply</button>${{platform==='TW'?`<button class="mbtn app" onclick="quickSO('${{safeLogin}}','${{safeUser}}','${{escJs(userId)}}');closeUserCard()">Shoutout</button>`:''}}<button class="mbtn to" onclick="cardMod('timeout','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">Timeout 5m</button><button class="mbtn ban" onclick="cardMod('ban','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">${{platform==='TW'||platform==='KICK'?'Ban':'Hide'}}</button><button class="mbtn undo" onclick="cardMod('unban','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">Unban</button></div>`;
+      card.style.display = 'block';
+      try {{
+        const info = await (await fetch('/user_info?platform=' + encodeURIComponent(platform) + '&login=' + encodeURIComponent(clean) + '&user_id=' + encodeURIComponent(userId || ''))).json();
+        const parts = [];
+        if (info.created_at) parts.push('Joined: ' + info.created_at);
+        if (info.followed_at) parts.push('Following since: ' + info.followed_at);
+        else if (platform === 'TW') parts.push('Not following');
+        const sub = document.getElementById('ucSubMeta');
+        if (sub) sub.textContent = parts.join(' • ') || (platFullName(platform) + ' Viewer');
+      }} catch (e) {{}}
+    }}
+    function closeUserCard() {{ document.getElementById('userCard').style.display = 'none'; }}
+    async function cardMod(action, platform, msgId, userId) {{
+      await fetch('/mod', {{method:'POST', body:JSON.stringify({{action, platform:platform.toLowerCase(), msg_id:msgId, user_id:userId, internal_id:0}})}});
+      closeUserCard();
+    }}
+    function showRaidPopup(txt) {{
+      const el = document.getElementById('raidToast');
+      document.getElementById('raidToastText').textContent = '🚀 ' + txt;
+      el.style.display = 'flex';
+      if (raidToastTimer) clearTimeout(raidToastTimer);
+      raidToastTimer = setTimeout(() => {{ el.style.display = 'none'; }}, 25000);
+    }}
+    async function cancelRaid() {{
+      await fetch('/send', {{method:'POST', body:JSON.stringify({{text:'/unraid', tw:true}})}});
+      document.getElementById('raidToast').style.display = 'none';
+    }}
+    function toggleAct() {{ const b = document.getElementById('actFeed'), t = document.getElementById('actTog'); if(!b) return; const h = b.style.display === 'none'; b.style.display = h ? 'flex' : 'none'; t.textContent = h ? 'Hide' : 'Show'; }}
+    function applyActFilter() {{
+      const sel = document.getElementById('actFilter'); if (!sel) return;
+      const val = sel.value;
+      document.querySelectorAll('#actFeed .act-row').forEach(r => {{
+        const pOk = uiCfg.plats[r.dataset.plat] !== false;
+        const cOk = (val === 'all' || r.dataset.cat === val);
+        r.style.display = (pOk && cOk) ? 'flex' : 'none';
+      }});
+    }}
+    function checkScroll() {{
+      const feed = document.getElementById('feed'), pill = document.getElementById('pausePill');
+      const atBottom = feed.scrollHeight - feed.scrollTop <= feed.clientHeight + 45;
+      if (atBottom) {{
+        unreadCount = 0;
+        pill.style.display = 'none';
+      }} else {{
+        pill.textContent = unreadCount > 0 ? `${{unreadCount}} new message${{unreadCount > 1 ? 's' : ''}} — Jump to latest ↓` : 'Paused — Jump to latest ↓';
+        pill.style.display = 'block';
+      }}
+    }}
+    function jumpBottom() {{
+      const feed = document.getElementById('feed');
+      feed.scrollTop = feed.scrollHeight;
+      unreadCount = 0;
+      document.getElementById('pausePill').style.display = 'none';
+    }}
+    function replyToUser(user, platform, msgId) {{
+      const inp = document.getElementById('replyText');
+      if (platform === 'TW' && msgId) {{
+        replyParentId = msgId;
+        replyParentUser = user;
+        document.getElementById('replyLabel').textContent = `Replying to @${{user}}`;
+        document.getElementById('replyBanner').style.display = 'flex';
+      }} else {{
+        clearReply();
+        const tag = '@' + user.replace(/^@/, '') + ' ';
+        if (!inp.value.startsWith(tag)) inp.value = tag + inp.value;
+      }}
+      updateCharCount();
+      inp.focus();
+    }}
+    function clearReply() {{
+      replyParentId = ''; replyParentUser = '';
+      document.getElementById('replyBanner').style.display = 'none';
+    }}
+    function showTtsVol(hovering) {{
+      const wrap = document.getElementById('ttsWrap');
+      if (!wrap) return;
+      if (hovering && ttsOn) {{
+        if (ttsVolTimer) clearTimeout(ttsVolTimer);
+        wrap.classList.add('show-vol');
+      }} else if (!hovering) {{
+        ttsVolTimer = setTimeout(() => wrap.classList.remove('show-vol'), 600);
+      }}
+    }}
+    function onTtsVolChange(val) {{
+      ttsVol = Number(val || 100);
+      document.getElementById('ttsVolLbl').textContent = ttsVol;
+      fetch('/tts', {{method:'POST', body:JSON.stringify({{enabled: ttsOn, volume: ttsVol}})}});
+    }}
+    async function toggleTTS() {{
+      ttsOn = !ttsOn;
+      const b = document.getElementById('ttsBtn');
+      const wrap = document.getElementById('ttsWrap');
+      b.textContent = ttsOn ? '🔊' : '🔇';
+      b.title = ttsOn ? 'Toggle Chat TTS (On)' : 'Toggle Chat TTS (Off)';
+      b.classList.toggle('tts-on', ttsOn);
+      if (ttsOn) {{
+        wrap.classList.add('show-vol');
+        if (ttsVolTimer) clearTimeout(ttsVolTimer);
+        ttsVolTimer = setTimeout(() => wrap.classList.remove('show-vol'), 3500);
+      }} else {{
+        wrap.classList.remove('show-vol');
+      }}
+      await fetch('/tts', {{method:'POST', body:JSON.stringify({{enabled: ttsOn, volume: ttsVol}})}});
+    }}
+    async function toggleMode(mode) {{
+      const res = await (await fetch('/chat_mode', {{method:'POST', body:JSON.stringify({{mode}})}})).json();
+      if (res.modes) updateModeUI(res.modes);
+    }}
+    function updateModeUI(modes) {{
+      document.getElementById('modeShield').classList.toggle('on', !!modes.shield);
+      document.getElementById('modeSlow').classList.toggle('on', !!modes.slow);
+      document.getElementById('modeEmote').classList.toggle('on', !!modes.emote);
+      document.getElementById('modeSub').classList.toggle('on', !!modes.sub);
+    }}
+    async function clearTwChat() {{
+      if (!confirm('Clear chat for all viewers (Twitch & Kick)?')) return;
+      await fetch('/chat_mode', {{method:'POST', body:JSON.stringify({{mode:'clear'}})}});
+    }}
+    function replayAct(id) {{ fetch('/replay_activity', {{method:'POST', body:JSON.stringify({{id}})}}); }}
+    async function clearAct() {{ if (!confirm('Clear saved activity history?')) return; await fetch('/clear_activity', {{method:'POST',body:'{{}}'}}); lastActId = 0; const b = document.getElementById('actFeed'); if(b) b.innerHTML = '<div class="act-empty" id="actEmpty">Waiting for events...</div>'; }}
+    function closePopups(except) {{
+      ['cpMenu', 'emMenu', 'macMenu', 'cmdMenu', 'custMenu'].forEach(id => {{ if (id !== except) document.getElementById(id).style.display = 'none'; }});
+    }}
+    function renderCpTabs() {{
+      const tabs = [];
+      if (uiCfg.plats.TW) tabs.push({{id:'TW', label:'Twitch', cls:''}});
+      if (uiCfg.plats.KICK) tabs.push({{id:'KICK', label:'Kick', cls:'kick'}});
+      if (!tabs.length) {{
+        document.getElementById('cpTabs').innerHTML = '';
+        document.getElementById('cpList').innerHTML = '<div style="font-size:11px;color:#adadb8;grid-column:span 4;">Enable Twitch or Kick in Settings.</div>';
+        return;
+      }}
+      if (!tabs.some(t => t.id === activeCpTab)) activeCpTab = tabs[0].id;
+      document.getElementById('cpTabs').innerHTML = tabs.map(t => `<button type="button" class="ptab ${{t.cls}} ${{activeCpTab===t.id?'active':''}}" onclick="selectCpTab('${{t.id}}')">${{PLATFORMS[t.id]||''}}${{t.label}}</button>`).join('');
+      renderCpList();
+    }}
+    function selectCpTab(plat) {{
+      activeCpTab = plat;
+      renderCpTabs();
+    }}
+    function renderCpList() {{
+      const list = document.getElementById('cpList');
+      const items = allRewards.filter(r => (r.platform || 'TW') === activeCpTab);
+      if (!items.length) {{
+        list.innerHTML = `<div style="font-size:11px;color:#adadb8;grid-column:span 4;">No ${{platFullName(activeCpTab)}} rewards found.</div>`;
+        return;
+      }}
+      list.innerHTML = items.map(r => `<button class="cp-item" style="border-left:3px solid ${{r.color}}" onclick="triggerCP('${{escJs(r.title)}}','${{r.platform||'TW'}}')"><span class="cp-title">${{escHtml(r.title)}}</span><span class="cp-cost">${{r.cost}}</span></button>`).join('');
+    }}
+    async function toggleCP(forceReload=false) {{
+      closePopups('cpMenu');
+      const m = document.getElementById('cpMenu');
+      const open = m.style.display === 'block';
+      if (!forceReload) m.style.display = open ? 'none' : 'block';
+      if (!open || forceReload) {{
+        if (!cpLoaded || forceReload) {{
+          document.getElementById('cpList').innerHTML = '<div style="font-size:11px;color:#adadb8;grid-column:span 4;">Loading...</div>';
+          allRewards = await (await fetch('/rewards')).json();
+          cpLoaded = true;
+        }}
+        renderCpTabs();
+      }}
+    }}
+    function renderEmTabs() {{
+      const sources = [];
+      if (uiCfg.plats.TW) sources.push({{id:'Twitch', label:'Twitch', ico:PLATFORMS.TW, cls:''}});
+      if (uiCfg.plats.KICK) sources.push({{id:'Kick', label:'Kick', ico:PLATFORMS.KICK, cls:'kick'}});
+      if (uiCfg.plats.YT1 || uiCfg.plats.YT2) sources.push({{id:'YouTube', label:'YouTube', ico:PLATFORMS.YT_PLAIN, cls:'yt'}});
+      sources.push({{id:'7TV', label:'7TV', ico:'', cls:''}});
+      sources.push({{id:'BTTV', label:'BTTV', ico:'', cls:''}});
+      sources.push({{id:'FFZ', label:'FFZ', ico:'', cls:''}});
+      if (!sources.some(s => s.id === activeEmTab)) activeEmTab = sources[0].id;
+      document.getElementById('emTabs').innerHTML = sources.map(s => `<button type="button" class="ptab ${{s.cls}} ${{activeEmTab===s.id?'active':''}}" onclick="selectEmTab('${{s.id}}')">${{s.ico}}${{s.label}}</button>`).join('');
+      filterEmotes();
+    }}
+    function selectEmTab(src) {{
+      activeEmTab = src;
+      renderEmTabs();
+    }}
+    async function toggleEmotes() {{
+      closePopups('emMenu');
+      const m = document.getElementById('emMenu'), open = m.style.display === 'block'; m.style.display = open ? 'none' : 'block';
+      if (!open) {{
+        if (!emLoaded) {{
+          allEmotes = await (await fetch('/emotes')).json();
+          if (allEmotes.length) emLoaded = true;
+        }}
+        renderEmTabs();
+        document.getElementById('emSearch').focus();
+      }}
+    }}
+    async function toggleMacros() {{
+      closePopups('macMenu');
+      const m = document.getElementById('macMenu'), open = m.style.display === 'block'; m.style.display = open ? 'none' : 'block';
+      if (!open && !macLoaded) {{
+        const macros = await (await fetch('/macros')).json(), list = document.getElementById('macList');
+        if (!macros.length) list.innerHTML = '<div style="font-size:11px;color:#adadb8;grid-column:span 4;">No macros configured (add in Settings -> Macros).</div>';
+        else {{ macLoaded = true; list.innerHTML = macros.map(x => `<button class="cp-item" style="border-left:3px solid #9147ff" onclick="runMacro('${{escJs(x.text)}}')"><span class="cp-title">${{escHtml(x.label)}}</span><span class="cp-cost">${{escHtml(x.text)}}</span></button>`).join(''); }}
+      }}
+    }}
+    function getActiveTargets() {{
+      if (!uiCfg.showTargets) {{
+        return {{tw: !!uiCfg.plats.TW, yt1: !!uiCfg.plats.YT1, yt2: !!uiCfg.plats.YT2, kick: !!uiCfg.plats.KICK}};
+      }}
+      return {{
+        tw: !!uiCfg.plats.TW && document.getElementById('sendTW').checked,
+        yt1: !!uiCfg.plats.YT1 && document.getElementById('sendYT1').checked,
+        yt2: !!uiCfg.plats.YT2 && document.getElementById('sendYT2').checked,
+        kick: !!uiCfg.plats.KICK && document.getElementById('sendKICK').checked
+      }};
+    }}
+    function runMacro(txt) {{
+      document.getElementById('macMenu').style.display = 'none';
+      const tgts = getActiveTargets();
+      fetch('/send', {{method:'POST',body:JSON.stringify(Object.assign({{text:txt}}, tgts))}});
+    }}
+    function filterEmotes() {{
+      const q = document.getElementById('emSearch').value.trim().toLowerCase();
+      const body = document.getElementById('emBody');
+      const byTab = allEmotes.filter(e => e.src === activeEmTab);
+      const matches = (q ? byTab.filter(e => e.code.toLowerCase().includes(q) || (e.sub||'').toLowerCase().includes(q)) : byTab).slice(0, 160);
+      if (!matches.length) {{ body.innerHTML = `<div style="font-size:11px;color:#adadb8;padding:6px 0;">No ${{activeEmTab}} emotes found.</div>`; return; }}
+      const groups = new Map();
+      for (const e of matches) {{
+        const sub = e.sub || 'General';
+        if (!groups.has(sub)) groups.set(sub, []);
+        groups.get(sub).push(e);
+      }}
+      let html = '';
+      for (const [sub, items] of groups.entries()) {{
+        html += `<div class="em-sub-hdr">${{escHtml(sub)}} (${{items.length}})</div><div class="em-grid">` +
+          items.map(e => `<button type="button" class="em-item" title="${{escHtml(e.code)}} (${{escHtml(sub)}})" onclick="insertEmote('${{escJs(e.ins||e.code)}}','${{e.src}}')">${{e.glyph ? `<span style="font-size:19px;line-height:24px;">${{e.glyph}}</span>` : `<img src="${{e.url}}" loading="lazy">`}}<span class="em-code">${{escHtml(e.code)}}</span></button>`).join('') +
+          `</div>`;
+      }}
+      body.innerHTML = html;
+    }}
+    function insertEmote(insCode, src) {{
+      const inp = document.getElementById('replyText');
+      const needsSpace = inp.value.length > 0 && !inp.value.endsWith(' ');
+      inp.value += (needsSpace ? ' ' : '') + insCode + ' ';
+      if (uiCfg.showTargets) {{
+        if (src === 'Twitch' && uiCfg.plats.TW) {{
+          ['TW','YT1','YT2','KICK'].forEach(p => {{ document.getElementById('send'+p).checked = (p === 'TW'); }});
+        }} else if (src === 'Kick' && uiCfg.plats.KICK) {{
+          ['TW','YT1','YT2','KICK'].forEach(p => {{ document.getElementById('send'+p).checked = (p === 'KICK'); }});
+        }} else if (src === 'YouTube' && (uiCfg.plats.YT1 || uiCfg.plats.YT2)) {{
+          ['TW','YT1','YT2','KICK'].forEach(p => {{ document.getElementById('send'+p).checked = ((p === 'YT1' && uiCfg.plats.YT1) || (p === 'YT2' && uiCfg.plats.YT2)); }});
+        }}
+      }}
+      updateCharCount();
+      inp.focus();
+    }}
+    function triggerCP(title, plat) {{ fetch('/trigger_cp', {{method:'POST',body:JSON.stringify({{title, platform: plat||'TW'}})}}); document.getElementById('cpMenu').style.display='none'; }}
+    function connectYT() {{ fetch('/connect', {{method:'POST',body:JSON.stringify({{yt1:document.getElementById('yt1').value,yt2:document.getElementById('yt2').value}})}}); }}
+    function disconnectYT(slot) {{
+      document.getElementById(slot).value = '';
+      fetch('/disconnect', {{method:'POST',body:JSON.stringify({{slot}})}});
+    }}
+    async function swapYT() {{
+      const i1 = document.getElementById('yt1'), i2 = document.getElementById('yt2');
+      const tmp = i1.value; i1.value = i2.value; i2.value = tmp;
+      const res = await (await fetch('/swap_yt', {{method:'POST',body:'{{}}'}})).json();
+      if (res.yt1 !== undefined) i1.value = res.yt1 || i1.value;
+      if (res.yt2 !== undefined) i2.value = res.yt2 || i2.value;
+    }}
+    async function autoFindYT() {{
+      const res = await (await fetch('/autofind_yt', {{method:'POST',body:'{{}}'}})).json();
+      document.getElementById('yt1').value = res.yt1 || '';
+      document.getElementById('yt2').value = res.yt2 || '';
+    }}
+    function quickSO(login, displayUser, userId) {{
+      const clean = (login || displayUser).replace(/^@/, '');
+      if (!confirm(`Shoutout @${{displayUser}} on Twitch?`)) return;
+      fetch('/shoutout', {{method:'POST',body:JSON.stringify({{login:clean, user:displayUser, user_id:userId}})}});
+    }}
+    async function modAction(btn, action, platform, msgId, userId, internalId) {{
+      const data = await (await fetch('/mod', {{method:'POST',body:JSON.stringify({{action,platform:platform.toLowerCase(),msg_id:msgId,user_id:userId,internal_id:internalId}})}})).json();
+      if (data.ok && ['delete','timeout','ban','automod_allow','automod_deny'].includes(action)) btn.closest('.msg').classList.add('deleted-row');
+      if (data.ok && action === 'unban') btn.closest('.msg').classList.remove('deleted-row');
+    }}
+    function sendMsg() {{
+      const inp = document.getElementById('replyText'), txt = inp.value.trim();
+      if (!txt) return;
+      sentHistory.unshift(txt);
+      if (sentHistory.length > 30) sentHistory.pop();
+      histIdx = -1;
+      const tgts = getActiveTargets();
+      fetch('/send', {{method:'POST',body:JSON.stringify(Object.assign({{text:txt, reply_id:replyParentId, reply_user:replyParentUser}}, tgts))}});
+      inp.value = '';
+      updateCharCount();
+      clearReply();
+      closePopups('');
+    }}
+    async function refreshStats() {{
+      if (!document.hidden) {{
+        try {{
+          const s = await (await fetch('/stats')).json();
+          latestStats = Object.assign({{}}, latestStats, s);
+          document.getElementById('pillYT1').title = s.yt1_title ? ('YouTube (Horiz): ' + s.yt1_title) : 'YouTube (Horizontal) Status';
+          document.getElementById('pillYT2').title = s.yt2_title ? ('YouTube (Vert): ' + s.yt2_title) : 'YouTube (Vertical) Status';
+          document.getElementById('pillKICK').title = s.kick_title ? ('Kick: ' + s.kick_title) : 'Kick Status';
+          renderStatsUI();
+        }} catch (e) {{}}
+      }}
+      setTimeout(refreshStats, 15000);
+    }}
+    refreshStats();
+    async function pollState() {{
+      try {{
+        const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=${{lastActId}}&rev=${{lastStateRev}}`)).json();
+        if (payload.noop) {{ setTimeout(pollState, 850); return; }}
+        if (payload.rev) lastStateRev = payload.rev;
+        const actFeed = document.getElementById('actFeed');
+        if (payload.modes) updateModeUI(payload.modes);
+        if (actFeed) {{
+          if (lastResetId !== -1 && payload.act_reset_id !== lastResetId) {{
+            lastActId = 0;
+            actFeed.innerHTML = '<div class="act-empty" id="actEmpty">Waiting for events...</div>';
+          }}
+          lastResetId = payload.act_reset_id;
+          for (const a of payload.activities) if (a.id > lastActId) {{
+            lastActId = a.id; const e = document.getElementById('actEmpty'); if (e) e.remove();
+            if (a.badge === 'OUTGOING RAID') showRaidPopup(a.detail);
+            const r = document.createElement('div'); r.className = 'act-row'; r.dataset.cat = actCategory(a.badge); r.dataset.plat = a.platform || 'TW'; r.title = `${{a.user}}: ${{a.detail}}`;
+            r.innerHTML = `${{PLATFORMS[a.platform]||''}}<span class="act-badge" style="background:${{a.color}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
+            actFeed.prepend(r);
+            while (actFeed.children.length > 200) actFeed.removeChild(actFeed.lastChild);
+          }}
+          applyActFilter();
+        }}
+        const delSet = new Set(payload.deleted || []);
+        document.querySelectorAll('.msg[data-mid]').forEach(el => {{
+          el.classList.toggle('deleted-row', delSet.has(Number(el.dataset.mid)));
+        }});
+        const feed = document.getElementById('feed'), atBottom = feed.scrollHeight - feed.scrollTop <= feed.clientHeight + 50;
+        let addedAny = false;
+        for (const m of payload.messages) if (m.id > lastMsgId) {{
+          lastMsgId = m.id;
+          if (!m.is_system && uiCfg.plats[m.platform] === false) continue;
+          addedAny = true;
+          if (!atBottom) unreadCount++;
+          if (m.is_mention) playMentionChime();
+          const div = document.createElement('div'), isHost = (m.roles||[]).includes('host');
+          div.dataset.mid = m.id;
+          div.title = 'Double-click to copy message';
+          div.ondblclick = () => {{ navigator.clipboard.writeText(m.text || '').catch(() => {{}}); }};
+          if (!m.is_alert && !m.is_system) {{
+            trackChatter(m.login || m.user, m.platform);
+            sessionMsgs.push({{login: m.login || m.user, user: m.user, text: m.text, ts: m.ts || '', date: m.date || ''}});
+            if (sessionMsgs.length > 200) sessionMsgs.shift();
+          }}
+          const rowHighlight = m.is_raider ? ' raider-row' : (m.is_first ? ' first-row' : (m.is_mention ? ' mention-row' : (m.is_bot ? ' bot-row' : '')));
+          div.className = (m.is_automod ? 'msg alert-card automod-row' : (m.is_alert ? 'msg alert-card' : 'msg')) + rowHighlight + (delSet.has(m.id) ? ' deleted-row' : '');
+          if (m.is_alert && m.alert_bg) {{ div.style.background = m.alert_bg + '33'; div.style.borderLeftColor = m.alert_bg; }}
+          if (m.is_alert && !m.is_automod) div.dataset.expires = String(Date.now() + 30000);
+          else if (m.is_bot) div.dataset.expires = String(Date.now() + BOT_FADE_MS);
+          const safeUser = escJs(m.user);
+          const safeMid = escJs(m.msg_id);
+          const safeUid = escJs(m.user_id);
+          const repBtn = (!m.is_alert && !m.is_system) ? `<button class="mbtn rep" title="Reply to @${{escHtml(m.user)}}" onclick="event.stopPropagation();replyToUser('${{safeUser}}','${{m.platform}}','${{safeMid}}')">@</button>` : '';
+          let mod = '';
+          if (m.is_automod) mod = `<span class="mod-btns"><button class="mbtn app" onclick="event.stopPropagation();modAction(this,'automod_allow','TW','${{safeMid}}','${{safeUid}}',${{m.id}})">Approve</button><button class="mbtn ban" onclick="event.stopPropagation();modAction(this,'automod_deny','TW','${{safeMid}}','${{safeUid}}',${{m.id}})">Deny</button></span>`;
+          else if (m.user_id && !isHost) mod = `<span class="mod-btns">${{repBtn}}<button class="mbtn del" onclick="event.stopPropagation();modAction(this,'delete','${{m.platform}}','${{safeMid}}','${{safeUid}}',${{m.id}})">Del</button><button class="mbtn to" onclick="event.stopPropagation();modAction(this,'timeout','${{m.platform}}','${{safeMid}}','${{safeUid}}',${{m.id}})">TO</button><button class="mbtn ban" onclick="event.stopPropagation();modAction(this,'ban','${{m.platform}}','${{safeMid}}','${{safeUid}}',${{m.id}})">${{m.platform==='TW'||m.platform==='KICK'?'Ban':'Hide'}}</button><button class="mbtn undo" title="Unban / Untimeout" onclick="event.stopPropagation();modAction(this,'unban','${{m.platform}}','${{safeMid}}','${{safeUid}}',${{m.id}})">Undo</button></span>`;
+          else if (!m.is_alert && !m.is_system) mod = `<span class="mod-btns">${{repBtn}}<button class="mbtn del" onclick="event.stopPropagation();modAction(this,'delete','${{m.platform}}','${{safeMid}}','${{safeUid}}',${{m.id}})">Del</button></span>`;
+          const qolPill = (m.is_raider ? '<span class="qol-pill qol-raid">RAIDER</span>' : '') + (m.is_first ? '<span class="qol-pill qol-new">NEW</span>' : '');
+          const repCtx = m.reply_user ? `<div class="reply-ctx">↪ Replying to @${{escHtml(m.reply_user)}}: ${{escHtml(m.reply_text)}}</div>` : '';
+          const canCard = !m.is_alert && !m.is_system && !isHost;
+          const safeLogin = escJs(m.login || m.user);
+          const userSpan = canCard
+            ? `<span class="user clickable" title="Click for user card & mod actions" style="color:${{m.name_color}}" onclick="event.stopPropagation();openUserCard('${{m.platform}}','${{safeLogin}}','${{safeUser}}','${{safeUid}}','${{safeMid}}')">${{escHtml(m.user)}}:</span>`
+            : `<span class="user" style="color:${{m.name_color}}">${{escHtml(m.user)}}:</span>`;
+          const tsSpan = (!m.is_alert && !m.is_system && m.ts) ? `<span class="msg-ts">${{escHtml(m.ts)}}</span>` : '';
+          div.innerHTML = `${{repCtx}}${{tsSpan}}${{badgePrefix(m)}}${{qolPill}}${{userSpan}}<span class="msg-body">${{renderRich(m)}}</span>${{mod}}`;
+          feed.appendChild(div);
+          while (feed.children.length > 150) feed.removeChild(feed.firstChild);
+        }}
+        if (atBottom && addedAny) jumpBottom(); else checkScroll();
+      }} catch (e) {{}}
+      setTimeout(pollState, 850);
+    }}
+    pollState();
+  </script></body></html>"""
+OVERLAY_VERT_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
+  html, body {{ margin:0; padding:0; background:transparent!important; overflow:hidden; font-family:sans-serif; font-size:15px; width:100%; height:100vh; display:flex; flex-direction:column; justify-content:flex-end; align-items:stretch; text-align:left; }}
+  #feed {{ display:flex; flex-direction:column; gap:4px; padding:6px 8px; width:100%; box-sizing:border-box; overflow:hidden; }}
+  @keyframes msgIn {{ from {{ opacity:0; transform:translateY(8px); }} to {{ opacity:1; transform:translateY(0); }} }}
+  .msg {{ background:rgba(18,18,22,0.78); padding:4px 8px; border-radius:5px; line-height:1.35; word-wrap:break-word; color:#fff; text-shadow:1px 1px 2px rgba(0,0,0,0.9); text-align:left; animation:msgIn 0.18s ease-out; transition:opacity 0.6s ease; }}
+  .msg.first-msg {{ border-left:3px solid #14b8a6; }}
+  .msg.raider-msg {{ border-left:3px solid #10b981; }}
+</style></head><body><div id="feed"></div><script>
+  const QS = new URLSearchParams(location.search);
+  const CUSTOM_FONT = Number(QS.get('font') || 0);
+  const FADE_SEC = Number(QS.get('fade') || 0);
+  const HIDE_PLATS = new Set((QS.get('hide') || '').toUpperCase().split(',').filter(Boolean));
+  if (CUSTOM_FONT > 0) document.body.style.fontSize = CUSTOM_FONT + 'px';
+  let lastMsgId = 0, lastRev = 0;
+  if (FADE_SEC > 0) {{
+    setInterval(() => {{
+      const now = Date.now();
+      document.querySelectorAll('#feed .msg[data-exp]').forEach(el => {{
+        if (now >= Number(el.dataset.exp)) {{
+          el.removeAttribute('data-exp');
+          el.style.opacity = '0';
+          setTimeout(() => {{ if (el.isConnected) el.remove(); }}, 650);
+        }}
+      }});
+    }}, 1000);
+  }}
+  async function pollVert() {{
+    try {{
+      const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=900000000000000&rev=${{lastRev}}`)).json();
+      if (payload.noop) {{ setTimeout(pollVert, 850); return; }}
+      if (payload.rev) lastRev = payload.rev;
+      const feed = document.getElementById('feed'), delSet = new Set(payload.deleted || []);
+      document.querySelectorAll('.msg[data-mid]').forEach(el => {{ if (delSet.has(Number(el.dataset.mid))) el.remove(); }});
+      for (const m of payload.messages) if (m.id > lastMsgId) {{
+        lastMsgId = m.id; if (m.is_alert || m.is_automod || m.is_system || m.is_bot || delSet.has(m.id) || HIDE_PLATS.has(m.platform)) continue;
+        const div = document.createElement('div');
+        div.className = 'msg' + (m.is_raider ? ' raider-msg' : (m.is_first ? ' first-msg' : ''));
+        div.dataset.mid = m.id;
+        if (FADE_SEC > 0) div.dataset.exp = String(Date.now() + FADE_SEC * 1000);
+        div.innerHTML = `${{badgePrefix(m)}}<span class="user" style="color:${{m.name_color}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span>`;
+        feed.appendChild(div); while (feed.children.length > 30) feed.removeChild(feed.firstChild);
+      }}
+    }} catch (e) {{}}
+    setTimeout(pollVert, 850);
+  }}
+  pollVert();
+</script></body></html>"""
+
+OVERLAY_HORIZ_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
+  html, body {{ margin:0; padding:0; background:transparent!important; overflow:hidden; font-family:sans-serif; font-size:18px; width:100%; height:100vh; }}
+  #bar {{ position:fixed; top:0; left:0; width:100%; height:26px; padding:1px 0; box-sizing:border-box; background:rgba(0,0,0,0.92); overflow:hidden; opacity:0; transition:opacity 0.6s ease; }}
+  #track {{ position:absolute; top:1px; left:0; display:flex; flex-direction:row; align-items:center; height:24px; line-height:24px; width:max-content; white-space:nowrap; will-change:transform; }}
+  .hmsg {{ display:inline-flex; align-items:center; color:#fff; margin-right:20px; text-shadow:1px 1px 2px rgba(0,0,0,0.95); }} .sep {{ color:#52525b; margin-right:20px; font-weight:bold; }}
+</style></head><body><div id="bar"><div id="track"></div></div><script>
+  const QS = new URLSearchParams(location.search);
+  const CUSTOM_FONT = Number(QS.get('font') || 0);
+  const SPEED = Number(QS.get('speed') || 55);
+  const IDLE_HIDE_MS = Number(QS.get('idle') || 150) * 1000;
+  const HIDE_PLATS = new Set((QS.get('hide') || '').toUpperCase().split(',').filter(Boolean));
+  if (CUSTOM_FONT > 0) document.body.style.fontSize = CUSTOM_FONT + 'px';
+  let lastMsgId = 0, lastRev = 0, recentMsgs = [], posX = null, lastTime = null, lastChatActivity = 0;
+  function renderItem(m) {{ return `<span class="hmsg">${{badgePrefix(m)}}<span class="user" style="color:${{m.name_color}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span></span><span class="sep">&bull;</span>`; }}
+  function rebuild(resetToStart) {{
+    const bar = document.getElementById('bar'), track = document.getElementById('track');
+    if (!recentMsgs.length) {{ track.innerHTML = ''; posX = null; bar.style.opacity = '0'; return; }}
+    track.innerHTML = recentMsgs.map(renderItem).join('');
+    if (resetToStart || posX === null) {{
+      posX = bar.offsetWidth;
+      track.style.transform = `translate3d(${{posX}}px, 0, 0)`;
+    }}
+  }}
+  function animate(ts) {{
+    const bar = document.getElementById('bar');
+    if (recentMsgs.length && (Date.now() - lastChatActivity < IDLE_HIDE_MS)) {{
+      bar.style.opacity = '1';
+      if (lastTime !== null) {{
+        const dt = Math.min((ts - lastTime) / 1000, 0.05);
+        const track = document.getElementById('track'), totalW = track.offsetWidth, barW = bar.offsetWidth;
+        if (totalW > 0 && barW > 0) {{
+          posX -= SPEED * dt;
+          if (posX <= -totalW) posX = barW;
+          track.style.transform = `translate3d(${{posX}}px, 0, 0)`;
+        }}
+      }}
+    }} else {{
+      bar.style.opacity = '0';
+    }}
+    lastTime = ts;
+    requestAnimationFrame(animate);
+  }}
+  requestAnimationFrame(animate);
+  async function pollHoriz() {{
+    try {{
+      const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=900000000000000&rev=${{lastRev}}`)).json();
+      if (payload.noop) {{ setTimeout(pollHoriz, 850); return; }}
+      if (payload.rev) lastRev = payload.rev;
+      const delSet = new Set(payload.deleted || []);
+      const beforeLen = recentMsgs.length;
+      recentMsgs = recentMsgs.filter(m => !delSet.has(m.id));
+      let changed = recentMsgs.length !== beforeLen;
+      const wasEmpty = recentMsgs.length === 0;
+      for (const m of payload.messages) if (m.id > lastMsgId) {{
+        lastMsgId = m.id;
+        if (m.is_alert || m.is_automod || m.is_system || m.is_bot || delSet.has(m.id) || HIDE_PLATS.has(m.platform)) continue;
+        recentMsgs.push(m);
+        if (recentMsgs.length > 6) recentMsgs.shift();
+        lastChatActivity = Date.now();
+        changed = true;
+      }}
+      if (changed) rebuild(wasEmpty);
+    }} catch (e) {{}}
+    setTimeout(pollHoriz, 850);
+  }}
+  pollHoriz();
+</script></body></html>"""
+
+ACT_ONLY_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
+  body {{ margin:0; background:#131317; color:#efeff1; font-family:sans-serif; font-size:13px; display:flex; flex-direction:column; height:100vh; }}
+  .act-hdr {{ background:#0e0e10; border-bottom:1px solid #2c2c34; padding:6px 10px; font-size:11px; font-weight:bold; color:#adadb8; display:flex; justify-content:space-between; align-items:center; }}
+  .act-hdr select {{ background:#1f1f23; color:#efeff1; border:1px solid #3f3f46; font-size:10px; padding:1px 4px; border-radius:2px; }}
+  .act-clr {{ cursor:pointer; color:#71717a; }} .act-clr:hover {{ color:#f87171; }}
+  #actFeed {{ flex:1; overflow-y:auto; display:flex; flex-direction:column; }}
+  .act-empty {{ padding:16px; text-align:center; font-size:11px; color:#71717a; }}
+  .act-row {{ padding:6px 10px; font-size:12px; border-bottom:1px solid #1f1f25; display:flex; align-items:center; gap:6px; }}
+  .act-badge {{ font-size:9px; font-weight:bold; padding:2px 5px; border-radius:2px; color:#fff; white-space:nowrap; }}
+  .act-time {{ font-size:10px; color:#71717a; margin-left:auto; white-space:nowrap; }}
+  .rep-btn {{ font-size:10px; padding:1px 5px; background:#27272a; color:#a1a1aa; border:none; border-radius:2px; cursor:pointer; }}
+  .rep-btn:hover {{ background:#9147ff; color:#fff; }}
+</style></head><body>
+  <div class="act-hdr"><span>ACTIVITY FEED</span><div style="display:flex;align-items:center;gap:8px;"><select id="actFilter" onchange="applyActFilter()"><option value="all">All</option><option value="gifts">Super Chats/Gifts/Kicks</option><option value="cp">Channel Points</option><option value="subs">Subs/Members</option><option value="social">Follows/Raids</option><option value="other">Bot / System</option></select><span class="act-clr" onclick="clearAct()">Clear</span></div></div>
+  <div id="actFeed"><div class="act-empty" id="actEmpty">Waiting for events...</div></div>
+  <script>
+    let lastActId = 0, lastRev = 0, lastResetId = -1;
+    function applyActFilter() {{
+      const sel = document.getElementById('actFilter'); if (!sel) return;
+      const val = sel.value;
+      document.querySelectorAll('#actFeed .act-row').forEach(r => {{
+        r.style.display = (val === 'all' || r.dataset.cat === val) ? 'flex' : 'none';
+      }});
+    }}
+    function replayAct(id) {{ fetch('/replay_activity', {{method:'POST', body:JSON.stringify({{id}})}}); }}
+    async function clearAct() {{ if (!confirm('Clear saved activity history?')) return; await fetch('/clear_activity', {{method:'POST',body:'{{}}'}}); lastActId = 0; document.getElementById('actFeed').innerHTML = '<div class="act-empty" id="actEmpty">Waiting for events...</div>'; }}
+    async function pollAct() {{
+      try {{
+        const payload = await (await fetch(`/state?since=900000000000000&act_since=${{lastActId}}&rev=${{lastRev}}`)).json();
+        if (payload.noop) {{ setTimeout(pollAct, 850); return; }}
+        if (payload.rev) lastRev = payload.rev;
+        const actFeed = document.getElementById('actFeed');
+        if (lastResetId !== -1 && payload.act_reset_id !== lastResetId) {{
+          lastActId = 0;
+          actFeed.innerHTML = '<div class="act-empty" id="actEmpty">Waiting for events...</div>';
+        }}
+        lastResetId = payload.act_reset_id;
+        for (const a of payload.activities) if (a.id > lastActId) {{
+          lastActId = a.id; const e = document.getElementById('actEmpty'); if (e) e.remove();
+          const r = document.createElement('div'); r.className = 'act-row'; r.dataset.cat = actCategory(a.badge); r.title = `${{a.user}}: ${{a.detail}}`;
+          r.innerHTML = `${{PLATFORMS[a.platform]||''}}<span class="act-badge" style="background:${{a.color}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
+          actFeed.prepend(r);
+          while (actFeed.children.length > 200) actFeed.removeChild(actFeed.lastChild);
+        }}
+        applyActFilter();
+      }} catch (e) {{}}
+      setTimeout(pollAct, 850);
+    }}
+    pollAct();
+  </script></body></html>"""
+
+COMBO_DOCK_PAGE = build_dock_page(True)
+CHAT_ONLY_DOCK_PAGE = build_dock_page(False)
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        routes = {"/": COMBO_DOCK_PAGE, "/chat": CHAT_ONLY_DOCK_PAGE, "/activity": ACT_ONLY_PAGE, "/overlay": OVERLAY_VERT_PAGE, "/overlay_h": OVERLAY_HORIZ_PAGE}
+        if path in routes:
+            self.send_response(200); self.send_header("Content-type", "text/html; charset=utf-8"); self.end_headers()
+            self.wfile.write(routes[path].encode("utf-8"))
+        elif path == "/kick_auth":
+            auth_url = build_kick_auth_url()
+            if not auth_url:
+                self.send_response(400); self.send_header("Content-type", "text/html; charset=utf-8"); self.end_headers()
+                self.wfile.write(b"<h3>Set Kick Client ID and Client Secret in Settings -> Connections first.</h3>")
+            else:
+                self.send_response(302); self.send_header("Location", auth_url); self.end_headers()
+        elif path == "/kick_callback":
+            qs = urllib.parse.parse_qs(parsed.query)
+            if qs.get("error"):
+                ok_auth, status_msg = False, f"Kick OAuth Error ({qs.get('error', [''])[0]}): {qs.get('error_description', [''])[0]}"
+            else:
+                ok_auth, status_msg = exchange_kick_code(qs.get("code", [""])[0], qs.get("state", [""])[0])
+            self.send_response(200 if ok_auth else 400); self.send_header("Content-type", "text/html; charset=utf-8"); self.end_headers()
+            html_out = f"<html><body style='background:#18181b;color:#efeff1;font-family:sans-serif;padding:24px;'><h2>{'✅ ' if ok_auth else '❌ '}{status_msg}</h2><p>You can close this tab and return to OBS.</p></body></html>"
+            self.wfile.write(html_out.encode("utf-8"))
+        elif path == "/config":
+            safe_cfg = {
+                "twitch_channel": runtime_cfg["twitch_channel"],
+                "kick_channel": runtime_cfg["kick_channel"],
+                "kick_client_id": runtime_cfg["kick_client_id"],
+                "bot_platform": runtime_cfg["bot_platform"],
+                "bot_users": runtime_cfg["bot_users"],
+                "ignored_users": runtime_cfg["ignored_users"],
+                "yt1": active_yt["yt1"]["vid"] or runtime_cfg.get("yt1_vid", ""),
+                "yt2": active_yt["yt2"]["vid"] or runtime_cfg.get("yt2_vid", "")
+            }
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(safe_cfg).encode("utf-8"))
+        elif path == "/state":
+            qs = urllib.parse.parse_qs(parsed.query)
+            try: since_msg = int(qs.get("since", ["0"])[0])
+            except Exception: since_msg = 0
+            try: since_act = int(qs.get("act_since", ["0"])[0])
+            except Exception: since_act = 0
+            try: req_rev = int(qs.get("rev", ["0"])[0])
+            except Exception: req_rev = 0
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            with lock:
+                if req_rev and req_rev == state_rev:
+                    self.wfile.write(b'{"noop":1}')
+                    return
+                new_msgs = [m for m in messages if m["id"] > since_msg] if since_msg else list(messages)
+                new_acts = [a for a in activities if a["id"] > since_act] if since_act else list(activities)
+                payload = {"rev": state_rev, "messages": new_msgs, "activities": new_acts, "deleted": deleted_ids, "act_reset_id": act_reset_id, "modes": chat_modes}
+                self.wfile.write(json.dumps(payload).encode("utf-8"))
+        elif path == "/stats":
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(get_live_counts()).encode("utf-8"))
+        elif path == "/viewers":
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(get_viewer_roster()).encode("utf-8"))
+        elif path == "/scopes":
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(tw_auth.get("scopes", [])).encode("utf-8"))
+        elif path == "/user_info":
+            qs = urllib.parse.parse_qs(parsed.query)
+            plat = qs.get("platform", [""])[0]
+            login = qs.get("login", [""])[0]
+            uid = qs.get("user_id", [""])[0]
+            info = get_user_profile_card(plat, login, uid)
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(info).encode("utf-8"))
+        elif path == "/emotes":
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            with lock: self.wfile.write(json.dumps(picker_emotes).encode("utf-8"))
+        elif path == "/macros":
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(runtime_cfg["macros"]).encode("utf-8"))
+        elif path == "/bot_commands":
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            try:
+                cmds = fetch_bot_commands()
+                self.wfile.write(json.dumps({"commands": cmds}).encode("utf-8"))
+            except Exception as e:
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+        elif path == "/rewards":
+            rewards = []
+            res = twitch_helix("GET", "channel_points/custom_rewards", {"broadcaster_id": tw_auth["user_id"]}, return_json=True)
+            if res and "data" in res:
+                rewards = sorted([{"platform": "TW", "title": r["title"], "cost": r["cost"], "color": r.get("background_color", "#9147ff")} for r in res["data"] if r.get("is_enabled")], key=lambda x: x["cost"])
+            rewards.extend(fetch_kick_rewards())
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(rewards).encode("utf-8"))
+    def do_POST(self):
+        global act_reset_id, tts_enabled, tts_volume
+        try:
+            raw_len = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(raw_len)) if raw_len > 0 else {}
+        except Exception:
+            body = {}
+        ok = True
+        if self.path == "/config":
+            if "twitch_channel" in body:
+                runtime_cfg["twitch_channel"] = str(body["twitch_channel"]).strip().lower()
+            if body.get("twitch_token"):
+                runtime_cfg["twitch_token"] = str(body["twitch_token"]).replace("oauth:", "").strip()
+            if "kick_channel" in body:
+                runtime_cfg["kick_channel"] = str(body["kick_channel"]).strip().lower()
+            if "kick_client_id" in body:
+                runtime_cfg["kick_client_id"] = str(body["kick_client_id"]).strip()
+            if body.get("kick_client_secret"):
+                runtime_cfg["kick_client_secret"] = str(body["kick_client_secret"]).strip()
+            if body.get("bot_platform"):
+                runtime_cfg["bot_platform"] = str(body["bot_platform"]).strip().lower()
+            if "bot_users" in body:
+                runtime_cfg["bot_users"] = [x.strip().lower().lstrip("@") for x in str(body["bot_users"]).split(",") if x.strip()]
+            if "ignored_users" in body:
+                runtime_cfg["ignored_users"] = [x.strip().lower().lstrip("@") for x in str(body["ignored_users"]).split(",") if x.strip()]
+            save_runtime_config()
+            kick_state["slug"] = runtime_cfg["kick_channel"]
+            kick_state["client_id"] = runtime_cfg["kick_client_id"]
+            kick_state["client_secret"] = runtime_cfg["kick_client_secret"]
+            with irc_lock:
+                if twitch_sock:
+                    try: twitch_sock.close()
+                    except Exception: pass
+            threading.Thread(target=init_twitch_api, daemon=True).start()
+            threading.Thread(target=refresh_kick_channel_info, daemon=True).start()
+            threading.Thread(target=load_third_party_emotes, daemon=True).start()
+        elif self.path == "/reconnect_tw":
+            with irc_lock:
+                if twitch_sock:
+                    try: twitch_sock.close()
+                    except Exception: pass
+            threading.Thread(target=init_twitch_api, daemon=True).start()
+        elif self.path == "/test_alert":
+            add_activity("TW", runtime_cfg["twitch_channel"] or "TestViewer", "SUB", "tested the Activity Feed, TTS & Overlays!", "#9147ff", persist=False, show_in_chat=True)
+        elif self.path == "/macros":
+            if isinstance(body.get("macros"), list):
+                runtime_cfg["macros"] = [{"label": str(m.get("label", "")).strip(), "text": str(m.get("text", "")).strip()} for m in body["macros"] if str(m.get("label", "")).strip() and str(m.get("text", "")).strip()]
+                save_runtime_config()
+        elif self.path == "/kick_webhook":
+            ev_type = self.headers.get("Kick-Event-Type") or body.get("event") or body.get("type") or ""
+            process_kick_event(ev_type, body)
+        elif self.path == "/connect":
+            for slot in ["yt1", "yt2"]:
+                vid = extract_id(body.get(slot, ""))
+                other = "yt2" if slot == "yt1" else "yt1"
+                if vid and vid == active_yt[other]["vid"]:
+                    add_msg(slot.upper(), "#f59e0b", "Duplicate Stream", "That stream is already merged in the other YouTube slot!", is_alert=True, alert_bg="#b45309")
+                    continue
+                if vid and vid != active_yt[slot]["vid"]:
+                    active_yt[slot]["vid"] = vid
+                    active_yt[slot]["chat_id"] = None
+                    active_yt[slot]["title"] = ""
+                    active_yt[slot]["connected"] = False
+                    active_yt[slot]["started_at"] = None
+                    active_yt[slot]["seen"].clear()
+                    runtime_cfg[f"{slot}_vid"] = vid
+                    threading.Thread(target=yt_worker, args=(slot, vid), daemon=True).start()
+            save_runtime_config()
+        elif self.path == "/swap_yt":
+            v1, v2 = active_yt["yt1"]["vid"], active_yt["yt2"]["vid"]
+            active_yt["yt1"]["vid"] = None
+            active_yt["yt2"]["vid"] = None
+            time.sleep(0.25)
+            active_yt["yt1"] = {"vid": v2, "chat_id": None, "title": "", "connected": False, "started_at": None, "seen": deque(maxlen=2500)}
+            active_yt["yt2"] = {"vid": v1, "chat_id": None, "title": "", "connected": False, "started_at": None, "seen": deque(maxlen=2500)}
+            runtime_cfg["yt1_vid"] = v2 or ""
+            runtime_cfg["yt2_vid"] = v1 or ""
+            save_runtime_config()
+            if v2:
+                threading.Thread(target=yt_worker, args=("yt1", v2), daemon=True).start()
+            if v1:
+                threading.Thread(target=yt_worker, args=("yt2", v1), daemon=True).start()
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"yt1": v2 or "", "yt2": v1 or ""}).encode("utf-8"))
+            return
+        elif self.path == "/disconnect":
+            slot = body.get("slot", "")
+            if slot in active_yt:
+                active_yt[slot]["vid"] = None
+                active_yt[slot]["chat_id"] = None
+                active_yt[slot]["title"] = ""
+                active_yt[slot]["connected"] = False
+                active_yt[slot]["started_at"] = None
+                active_yt[slot]["seen"].clear()
+                runtime_cfg[f"{slot}_vid"] = ""
+                save_runtime_config()
+                lbl = "YT H" if slot == "yt1" else "YT V"
+                add_activity(slot.upper(), lbl, "DISCONNECTED", "Disconnected YouTube stream.", "#71717a", persist=False, show_in_chat=False)
+        elif self.path == "/autofind_yt":
+            found = find_my_yt_broadcasts()
+            res_ids = {"yt1": "", "yt2": ""}
+            if not found:
+                add_msg("YT1", "#f59e0b", "YouTube Auto-Find", "No active or recent scheduled streams found on your channel.", is_alert=True, alert_bg="#b45309")
+            else:
+                for idx, item in enumerate(found):
+                    slot = f"yt{idx + 1}"
+                    vid = item["vid"]
+                    res_ids[slot] = vid
+                    if vid != active_yt[slot]["vid"]:
+                        active_yt[slot]["vid"] = vid
+                        active_yt[slot]["chat_id"] = None
+                        active_yt[slot]["title"] = item.get("title", "")
+                        active_yt[slot]["connected"] = False
+                        active_yt[slot]["started_at"] = None
+                        active_yt[slot]["seen"].clear()
+                        runtime_cfg[f"{slot}_vid"] = vid
+                        threading.Thread(target=yt_worker, args=(slot, vid), daemon=True).start()
+                save_runtime_config()
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(res_ids).encode("utf-8"))
+            return
+        elif self.path == "/tts":
+            was_on = tts_enabled
+            if "enabled" in body:
+                tts_enabled = bool(body["enabled"])
+            if "volume" in body:
+                tts_volume = max(0, min(100, int(body["volume"])))
+                tts_queue.put(("VOL", tts_volume))
+            if tts_enabled and not was_on:
+                enqueue_tts("TTS enabled")
+        elif self.path == "/chat_mode":
+            mode = body.get("mode", "")
+            bid = tw_auth["user_id"]
+            if mode == "clear":
+                if bid:
+                    ok = twitch_helix("DELETE", "moderation/chat", {"broadcaster_id": bid, "moderator_id": bid})
+                if kick_state.get("token"):
+                    kick_api("POST", "chat", body={"content": "/clear", "type": "bot"}, silent=True)
+            elif mode == "shield" and bid:
+                new_val = not chat_modes["shield"]
+                if twitch_helix("PUT", "moderation/shield_mode", {"broadcaster_id": bid, "moderator_id": bid}, {"is_active": new_val}):
+                    chat_modes["shield"] = new_val
+                    bump_state()
+            elif mode in chat_modes:
+                new_val = not chat_modes[mode]
+                if bid:
+                    payload = {"slow_mode": new_val, "slow_mode_wait_time": 10} if mode == "slow" else ({"emote_mode": new_val} if mode == "emote" else {"subscriber_mode": new_val})
+                    if twitch_helix("PATCH", "chat/settings", {"broadcaster_id": bid, "moderator_id": bid}, payload):
+                        chat_modes[mode] = new_val
+                        bump_state()
+                if kick_state.get("token"):
+                    kcmd = ("/slow 10" if new_val else "/slowoff") if mode == "slow" else (("/emoteonly" if new_val else "/emoteonlyoff") if mode == "emote" else ("/subscribers" if new_val else "/subscribersoff"))
+                    kick_api("POST", "chat", body={"content": kcmd, "type": "bot"}, silent=True)
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"ok": ok, "modes": chat_modes}).encode("utf-8"))
+            return
+        elif self.path == "/replay_activity":
+            try: aid = int(body.get("id", 0))
+            except Exception: aid = 0
+            target = None
+            with lock:
+                for a in activities:
+                    if int(a.get("id", 0)) == aid:
+                        target = dict(a)
+                        break
+            if target:
+                plat = target.get("platform") or "TW"
+                badge = target.get("badge", "")
+                if badge == "CHANNEL POINT":
+                    r_title = target.get("reward_title", "").strip()
+                    r_args = target.get("raw_msg", "").strip()
+                    if not r_title:
+                        det = target.get("detail", "")
+                        for prefix in ("used ", "triggered "):
+                            if det.startswith(prefix):
+                                r_title, _, r_args = det[len(prefix):].partition(": ")
+                                r_title = r_title.strip()
+                                break
+                    if r_title:
+                        s_ids = {"rewardname": r_title, "userinput": r_args}
+                        try:
+                            trigger_bot_command(r_title, prefer_type="channelpoint", username=runtime_cfg["twitch_channel"], special_ids=s_ids, plat=plat)
+                            add_msg(plat, target["color"], target["user"], f"[{badge}] {target['detail']}".strip(), roles=[], name_color="#ffffff", is_alert=True, alert_bg=target["color"])
+                        except Exception as e:
+                            add_activity(plat, "Bot", "BOT ERROR", f"Replay failed ({r_title}): {e}", "#dc2626", persist=False, show_in_chat=False, reward_title=r_title, raw_msg=r_args)
+                elif badge != "BOT ERROR":
+                    add_msg(plat, target["color"], target["user"], f"[{badge}] {target['detail']}".strip(), roles=[], name_color="#ffffff", is_alert=True, alert_bg=target["color"])
+                    miu_cmd = ""
+                    matched_key = ""
+                    for k, v in ALERT_TO_MIU_COMMAND.items():
+                        if k and k in badge:
+                            matched_key = k
+                            if v.strip(): miu_cmd = v.strip()
+                            break
+                    if not miu_cmd:
+                        miu_cmd = matched_key.title() if matched_key else badge.title()
+                    if miu_cmd and miu_cmd.upper() != "NONE":
+                        replay_args = f"{target['user']} {target['detail']}".strip()
+                        try: trigger_bot_command(miu_cmd, replay_args, prefer_type="event", username=runtime_cfg["twitch_channel"], plat=plat)
+                        except Exception as e: add_activity(plat, "Bot", "BOT ERROR", f"Replay failed ({miu_cmd}): {e}", "#dc2626", persist=False, show_in_chat=False)
+        elif self.path == "/clear_activity":
+            with lock:
+                activities.clear()
+                act_reset_id += 1
+                save_activities(activities)
+                bump_state()
+        elif self.path == "/trigger_cp":
+            title = body.get("title", "")
+            plat = str(body.get("platform") or "TW").upper()
+            p_color = "#53fc18" if plat == "KICK" else "#9333ea"
+            p_user = (kick_state["slug"] or runtime_cfg["twitch_channel"]) if plat == "KICK" else runtime_cfg["twitch_channel"]
+            s_ids = {"rewardname": title, "userinput": ""}
+            try:
+                trigger_bot_command(title, prefer_type="channelpoint", username=p_user, special_ids=s_ids, plat=plat)
+                add_activity(plat, p_user, "CHANNEL POINT", f"triggered {title}", p_color, reward_title=title)
+            except Exception as e:
+                add_activity(plat, "Bot", "BOT ERROR", f"Failed ({title}): {e}", "#dc2626", persist=False, show_in_chat=False, reward_title=title)
+        elif self.path == "/shoutout":
+            login = body.get("login", "").lstrip("@").strip()
+            target_uid = body.get("user_id", "").strip()
+            if login and send_twitch_irc(f"PRIVMSG #{runtime_cfg['twitch_channel']} :!so @{login}\r\n"):
+                add_activity("TW", login, "SHOUTOUT", f"shouted out @{login}!", "#9147ff", persist=False, show_in_chat=False)
+            bid = tw_auth["user_id"]
+            if bid and target_uid:
+                twitch_helix("POST", "chat/shoutouts", {"from_broadcaster_id": bid, "to_broadcaster_id": target_uid, "moderator_id": bid}, silent=True)
+        elif self.path == "/send":
+            txt = re.sub(r"[\r\n]+", " ", body.get("text", "")).strip()
+            if txt.startswith("!sb:"):
+                act_name = txt[4:].strip()
+                if act_name:
+                    try: trigger_streamerbot_action(act_name, username=runtime_cfg["twitch_channel"])
+                    except Exception as e: add_activity("TW", "Bot", "BOT ERROR", f"Action failed ({act_name}): {e}", "#dc2626", persist=False, show_in_chat=False)
+            elif txt.startswith("/"):
+                threading.Thread(target=execute_twitch_slash, args=(txt,), daemon=True).start()
+            elif txt:
+                rep_id = body.get("reply_id", "").strip()
+                rep_user = body.get("reply_user", "").strip()
+                non_kick_txt = re.sub(r"\[emote:\d+:([^\]]+)\]", r"\1", txt).strip()
+                tw_ch = runtime_cfg["twitch_channel"]
+                if body.get("tw") and non_kick_txt:
+                    irc_prefix = f"@reply-parent-msg-id={rep_id} " if rep_id else ""
+                    if send_twitch_irc(f"{irc_prefix}PRIVMSG #{tw_ch} :{non_kick_txt[:500]}\r\n"):
+                        add_msg("TW", "#9147ff", tw_ch, non_kick_txt[:500], "", "", ["host"], "#eab308", reply_user=rep_user if rep_id else "", badge_imgs=parse_twitch_badge_list("broadcaster/1"))
+                    else:
+                        add_msg("TW", "#9147ff", "Error", "Twitch IRC reconnecting—try sending again in 2s.", is_system=True)
+                yt = get_yt_client()
+                yt_txt = (f"@{rep_user} {non_kick_txt}" if (rep_id and rep_user and not non_kick_txt.startswith("@")) else non_kick_txt)[:200]
+                for slot in ["yt1", "yt2"]:
+                    cid = active_yt[slot]["chat_id"]
+                    if body.get(slot) and yt and cid and yt_txt:
+                        try:
+                            with yt_lock:
+                                yt.liveChatMessages().insert(part="snippet", body={"snippet": {"liveChatId": cid, "type": "textMessageEvent", "textMessageDetails": {"messageText": yt_txt}}}).execute()
+                        except Exception as e: add_msg(slot.upper(), "#ff0033", "YouTube Send Error", str(e), is_system=True)
+                if body.get("kick") and kick_state.get("token"):
+                    k_txt = (f"@{rep_user} {txt}" if (rep_user and not txt.startswith("@")) else txt)[:500]
+                    k_body = {"content": k_txt, "type": "user"}
+                    if kick_state.get("broadcaster_id"):
+                        k_body["broadcaster_user_id"] = int(kick_state["broadcaster_id"])
+                    if kick_api("POST", "chat", body=k_body, silent=True):
+                        add_msg("KICK", "#53fc18", kick_state["slug"] or tw_ch, k_txt, "", "", ["host"], "#53fc18")
+        elif self.path == "/mod":
+            act, plat, mid, uid, iid = body.get("action", ""), body.get("platform", ""), body.get("msg_id", ""), body.get("user_id", ""), int(body.get("internal_id", 0) or 0)
+            if plat == "tw":
+                bid = tw_auth["user_id"]
+                if act == "delete" and mid: ok = twitch_helix("DELETE", "moderation/chat", {"broadcaster_id": bid, "moderator_id": bid, "message_id": mid})
+                elif act == "timeout" and uid: ok = twitch_helix("POST", "moderation/bans", {"broadcaster_id": bid, "moderator_id": bid}, {"data": {"user_id": uid, "duration": 300}})
+                elif act == "ban" and uid: ok = twitch_helix("POST", "moderation/bans", {"broadcaster_id": bid, "moderator_id": bid}, {"data": {"user_id": uid}})
+                elif act == "unban" and uid: ok = twitch_helix("DELETE", "moderation/bans", {"broadcaster_id": bid, "moderator_id": bid, "user_id": uid})
+                elif act == "automod_allow" and mid: ok = twitch_helix("POST", "moderation/automod/message", body={"user_id": bid, "msg_id": mid, "action": "ALLOW"})
+                elif act == "automod_deny" and mid: ok = twitch_helix("POST", "moderation/automod/message", body={"user_id": bid, "msg_id": mid, "action": "DENY"})
+            elif plat == "kick":
+                kbid = kick_state.get("broadcaster_id")
+                if act == "delete" and mid:
+                    ok = kick_api("DELETE", f"chat/{urllib.parse.quote(mid)}", silent=True)
+                elif act == "timeout" and kbid and uid:
+                    ok = kick_api("POST", "moderation/bans", body={"broadcaster_user_id": int(kbid), "user_id": int(uid), "duration": 5}, silent=True)
+                elif act == "ban" and kbid and uid:
+                    ok = kick_api("POST", "moderation/bans", body={"broadcaster_user_id": int(kbid), "user_id": int(uid)}, silent=True)
+                elif act == "unban" and kbid and uid:
+                    ok = kick_api("DELETE", "moderation/bans", body={"broadcaster_user_id": int(kbid), "user_id": int(uid)}, silent=True)
+            elif plat in ["yt1", "yt2"]:
+                yt = get_yt_client()
+                cid = active_yt[plat]["chat_id"]
+                if yt:
+                    try:
+                        with yt_lock:
+                            if act == "delete" and mid: yt.liveChatMessages().delete(id=mid).execute()
+                            elif act == "timeout" and cid:
+                                res = yt.liveChatBans().insert(part="snippet", body={"snippet": {"liveChatId": cid, "type": "temporary", "banDurationSeconds": 300, "bannedUserDetails": {"channelId": uid}}}).execute()
+                                if res and res.get("id"): yt_ban_ids[(plat, uid)] = res["id"]
+                            elif act == "ban" and cid:
+                                res = yt.liveChatBans().insert(part="snippet", body={"snippet": {"liveChatId": cid, "type": "permanent", "bannedUserDetails": {"channelId": uid}}}).execute()
+                                if res and res.get("id"): yt_ban_ids[(plat, uid)] = res["id"]
+                            elif act == "unban" and (plat, uid) in yt_ban_ids:
+                                yt.liveChatBans().delete(id=yt_ban_ids.pop((plat, uid))).execute()
+                        if len(yt_ban_ids) > 500:
+                            yt_ban_ids.popitem(last=False)
+                    except Exception as e:
+                        if act == "delete" and "liveChatMessageNotFound" in str(e):
+                            ok = True
+                        else:
+                            add_msg(plat.upper(), "#ff0033", "YouTube Mod Error", str(e), is_system=True)
+                            ok = False
+            if ok and act in ["delete", "timeout", "ban"]:
+                mark_deleted(msg_id=mid if act == "delete" else "", user_id=uid if act in ["timeout", "ban"] else "", internal_id=iid if act == "delete" else 0)
+                if act == "ban":
+                    remove_viewer(plat.upper(), user_id=uid)
+            elif ok and act == "unban":
+                unmark_deleted(user_id=uid)
+        self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+        self.wfile.write(json.dumps({"ok": ok}).encode("utf-8"))
+
+def run_setup_wizard():
+    if os.path.exists(CONFIG_FILE) or runtime_cfg["twitch_token"]:
+        return
+    print("\n================ OBS MULTI-CHAT FIRST-TIME SETUP ================")
+    print("Press Enter to skip any optional platform (you can edit later in Settings -> Connections).\n")
+    try:
+        tw_c = input("1. Twitch Channel Name: ").strip().lower()
+        tw_t = input("2. Twitch OAuth Token: ").replace("oauth:", "").strip()
+        k_c = input("3. Kick Username (optional): ").strip().lower()
+        k_id = input("4. Kick Client ID (optional): ").strip()
+        k_sec = input("5. Kick Client Secret (optional): ").strip()
+        bot_p = input("6. Bot Engine [mixitup / streamerbot / streamelements] (default: mixitup): ").strip().lower() or "mixitup"
+        if tw_c: runtime_cfg["twitch_channel"] = tw_c
+        if tw_t: runtime_cfg["twitch_token"] = tw_t
+        if k_c: runtime_cfg["kick_channel"] = k_c
+        if k_id: runtime_cfg["kick_client_id"] = k_id
+        if k_sec: runtime_cfg["kick_client_secret"] = k_sec
+        if bot_p in ("mixitup", "streamerbot", "streamelements", "none"): runtime_cfg["bot_platform"] = bot_p
+        save_runtime_config()
+        kick_state["slug"] = runtime_cfg["kick_channel"]
+        kick_state["client_id"] = runtime_cfg["kick_client_id"]
+        kick_state["client_secret"] = runtime_cfg["kick_client_secret"]
+        print(f"\nSaved settings to {CONFIG_FILE}!\n==================================================================\n")
+    except Exception:
+        pass
+
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+if __name__ == "__main__":
+    run_setup_wizard()
+    init_twitch_api()
+    load_kick_creds()
+    if os.path.exists(SECRET_FILE): yt_creds = init_youtube_creds()
+    for slot in ["yt1", "yt2"]:
+        saved_v = runtime_cfg.get(f"{slot}_vid", "")
+        if saved_v:
+            active_yt[slot]["vid"] = saved_v
+            threading.Thread(target=yt_worker, args=(slot, saved_v), daemon=True).start()
+    threading.Thread(target=tts_worker, daemon=True).start()
+    threading.Thread(target=twitch_worker, daemon=True).start()
+    threading.Thread(target=kick_worker, daemon=True).start()
+    threading.Thread(target=start_eventsub_thread, daemon=True).start()
+    print("OBS Multi-Chat running at http://localhost:8000")
+    QuietThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
