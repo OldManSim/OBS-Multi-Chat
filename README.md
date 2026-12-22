@@ -11,7 +11,7 @@ A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch
 
 ![Screenshot 1](Screenshots/Screenshots%20(1).png)
 ![Screenshot 2](Screenshots/Screenshots%20(2).png)
-![Screenshot 3](Screenshots/Screenshots%20(3).png)
+![Screenshot 3](Screenshots/Screenshots.png)
 ![Screenshot 4](Screenshots/Screenshots%20(4).png)
 ![Screenshot 5](Screenshots/Screenshots%20(5).png)
 ![Screenshot 6](Screenshots/Screenshots%20(6).png)
