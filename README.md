@@ -43,6 +43,7 @@ A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch
 * `merger.py` — The main local server, OBS dock UI, and stream overlays (builds all web pages automatically; no separate HTML/CSS files needed).
 * `install.bat` — One-click installer for the required Python libraries.
 * `Start_OBS.bat` — One-click launcher that starts `merger.py` minimized and opens OBS Studio.
+* `Start_Meld.bat` — One-click launcher that starts `merger.py` minimized and opens Meld Studio.
 * `requirements.txt` — List of Python packages used by `install.bat`.
 * `.gitignore` — Prevents private token/config files from being uploaded if you fork or host on GitHub.
 
