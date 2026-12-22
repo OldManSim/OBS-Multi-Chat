@@ -7,7 +7,20 @@ A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch
 > * **Adding Dual YouTube Live Chat:** +5–10 minutes (one-time Google Cloud setup)
 
 ---
+## Screenshots
 
+![Screenshot 1](Screenshots/Screenshots%20(1).png)
+![Screenshot 2](Screenshots/Screenshots%20(2).png)
+![Screenshot 3](Screenshots/Screenshots%20(3).png)
+![Screenshot 4](Screenshots/Screenshots%20(4).png)
+![Screenshot 5](Screenshots/Screenshots%20(5).png)
+![Screenshot 6](Screenshots/Screenshots%20(6).png)
+![Screenshot 7](Screenshots/Screenshots%20(7).png)
+![Screenshot 8](Screenshots/Screenshots%20(8).png)
+![Screenshot 9](Screenshots/Screenshots%20(9).png)
+![Screenshot 10](Screenshots/Screenshots%20(10).png)
+
+---
 ## 1. What This Tool Does (All Included Features)
 
 * **4-Stream Live Chat Merger:** Combines **Twitch**, **YouTube Horizontal (`H`)**, **YouTube Vertical (`V`)**, and **Kick** into one color-coded feed with platform logos, Twitch subscriber/VIP/mod/founder badges, `/me` action formatting, and threaded replies.
