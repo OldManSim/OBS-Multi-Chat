@@ -1,6 +1,6 @@
-# OBS Multi-Chat Merger & Stream Control Dock
+# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio)
 
-A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio Dock** and **transparent on-screen overlays**—complete with unified replies, sub-categorized emotes, Channel Point triggers, moderation tools, Windows native TTS with live volume control, and **Mix It Up** / **Streamer.bot** / **StreamElements** integration.
+A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio or Meld Studio Dock** and **transparent on-screen overlays**—complete with unified replies, sub-categorized emotes, Channel Point triggers, moderation tools, Windows native TTS with live volume control, and **Mix It Up** / **Streamer.bot** / **StreamElements** integration.
 
 > **Estimated Setup Time:**
 > * **Twitch (and optional Kick) Only:** ~5 minutes
