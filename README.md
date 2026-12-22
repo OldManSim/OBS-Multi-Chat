@@ -139,6 +139,14 @@ Give each dock a name on the left and paste its URL on the right, then click **A
 
 *(Tip: You can also build and copy customized overlay URLs in one click at the bottom of **`⚙ Settings → Customize`**!)*
 
+### Using with Meld Studio
+
+`merger.py` works natively inside **Meld Studio** with zero extra setup:
+
+* **One-Click Launch:** Double-click **`Start_Meld.bat`** inside `C:\OBSChat` to start the local server and launch Meld Studio automatically.
+* **Add the Chat & Control Dock:** In Meld Studio, open **File → Preferences → User Interface**, toggle on **Use Custom Chat Dock**, and paste **`http://localhost:8000/`** (or `http://localhost:8000/chat`) into the **Chat URL** field.
+* **Add Stream Overlays:** In your scene's **Layers** panel, click **+ → Browser** and paste **`http://localhost:8000/overlay`** (vertical chat) or **`http://localhost:8000/overlay_h`** (horizontal ticker).
+
 ---
 
 ## 9. Step 7 — Create a Desktop Shortcut & Pin to Windows Taskbar
