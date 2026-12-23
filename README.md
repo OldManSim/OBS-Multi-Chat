@@ -35,6 +35,12 @@ A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch
   * **Macros:** Add/delete custom macro buttons or click **Fetch Commands** to pull and search commands/actions directly from Mix It Up or Streamer.bot.
 * **Dual Transparent OBS Overlays:** Includes a bottom-up vertical chat overlay (`/overlay`) and an auto-hiding horizontal scrolling ticker (`/overlay_h`)—bot messages and system notices stay hidden on stream while remaining visible in your private dock.
 
+## Upcoming Features (Roadmap)
+- [x] Initial release
+- [ ] Add an Ads Timer/Warning For Twitch
+- [ ] Add pin/unpin message functionality
+- [ ] Export data to CSV
+
 ---
 
 ## 2. Folder Files: Included vs. Auto-Generated
