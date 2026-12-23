@@ -2,6 +2,16 @@
 
 Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio or Meld Studio Dock** and **transparent stream overlays**—with zero subscriptions or third-party cloud relays.
 
+## Table of Contents
+- [Screenshots](#screenshots)
+- [What's New in v1.1.0](#whats-new-in-v110)
+- [Quick Start & Installation](#quick-start--installation)
+- [Platform Setup](#platform-setup)
+- [OBS Studio & Meld Studio Docks](#obs-studio--meld-studio-docks)
+- [Transparent Stream Overlays](#transparent-stream-overlays)
+- [Full Feature & Customization Reference](#full-feature--customization-reference)
+- [Supported Slash Commands & Troubleshooting](#supported-slash-commands--troubleshooting)
+
 ## What's New in v1.1.0
 - **6-Tab Settings Drawer (`General | Visuals | Platforms | Overlays | Activity | Bots`):** Organized controls with a `v1.1.0` version tag and direct **Help** link.
 - **Click-to-Nudge Layout Lock (`🔒` / `🔓`):** Unlock the dock to reveal compact `◀`/`▶` and `▲`/`▼` arrows on bars, platform pills, buttons, and panels—rearrange anything and lock it in place.
@@ -51,16 +61,6 @@ Copy pre-configured overlay URLs directly from **`⚙ Settings → Overlays`** a
   - **Activity:** Filter visible event types (`Follows`, `Subs/Members`, `Gift Subs`, `Bits/SC/Kicks`, `Channel Points`, `Raids`, `Shoutouts`, `Hype/Streaks`, `Bot/System`).
   - **Bots:** Connect **Mix It Up**, **Streamer.bot**, or **StreamElements**, manage bot/ignored user lists, create custom quick macros, and import commands directly from your bot.
 - **Moderation, Chat & Audio Tools:** Click any username for a profile card with session message history, `@ Reply`, Shoutout, Timeout, Ban/Hide, and Unban; approve/deny held AutoMod & YouTube messages; toggle **Shield**, **Slow**, **Emote-Only**, **Sub-Only**, and **Clear Chat**; trigger Channel Points (`25¢`), Emotes (Twitch, Kick, YouTube, 7TV, BTTV, FFZ), Quick Macros (`⚡`), Built-in Windows TTS with hover volume slider (`🔇`/`🔊`), and Quick Tests (`🧪`).
-
-## Table of Contents
-- [Screenshots](#screenshots)
-- [What's New in v1.1.0](#whats-new-in-v110)
-- [Quick Start & Installation](#quick-start--installation)
-- [Platform Setup](#platform-setup)
-- [OBS Studio & Meld Studio Docks](#obs-studio--meld-studio-docks)
-- [Transparent Stream Overlays](#transparent-stream-overlays)
-- [Full Feature & Customization Reference](#full-feature--customization-reference)
-- [Supported Slash Commands & Troubleshooting](#supported-slash-commands--troubleshooting)
 
 ## Supported Slash Commands & Troubleshooting
 - **Twitch & Cross-Platform Commands:** Type `/` in the chat box for autocomplete (`/raid`, `/unraid`, `/shoutout`, `/title`, `/game`, `/marker`, `/commercial`, `/announce`, `/shield`, `/slow`, `/emoteonly`, `/subscribers`, `/followers`, `/uniquechat`, `/clear`, `/timeout`, `/ban`, `/unban`, `/vip`, `/mod`, `/w`).
