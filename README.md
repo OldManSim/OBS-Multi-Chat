@@ -39,7 +39,7 @@ A lightweight, self-hosted local web server (`merger.py`) that combines **Twitch
 - [x] Initial release
 - [ ] Add an Ads Timer/Warning For Twitch
 - [ ] Add pin/unpin message functionality
-- [ ] Export data to CSV
+
 
 ---
 
