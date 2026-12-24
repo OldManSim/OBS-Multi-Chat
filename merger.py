@@ -1,4 +1,4 @@
-import os, socket, webbrowser, threading, time, json, re, urllib.request, urllib.parse, asyncio, subprocess, queue, atexit, signal, hashlib, base64, secrets
+import os, socket, ssl, webbrowser, threading, time, json, re, urllib.request, urllib.parse, asyncio, subprocess, queue, atexit, signal, hashlib, base64, secrets
 from collections import deque, OrderedDict
 from datetime import datetime, timezone, timedelta
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -9,8 +9,8 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
-APP_VERSION = "v1.1.0"
-GITHUB_URL = "https://github.com"
+APP_VERSION = "v1.2.0"
+GITHUB_URL = "https://github.com/OldManSim/OBS-Multi-Chat"
 
 # ================= DEFAULT SETTINGS (Overridable in UI Settings -> Connections / Macros) =================
 TWITCH_CHANNEL = ""
@@ -24,8 +24,8 @@ KICK_TOKEN = ""
 
 # Bot Automation Engine: "mixitup", "streamerbot", or "streamelements" (StreamElements / Streamlabs / !commands)
 BOT_PLATFORM = "mixitup"
-MIU_API_BASE = "http" + chr(58) + chr(47) + chr(47) + "localhost" + chr(58) + "8911" + chr(47) + "api" + chr(47) + "v2"
-SB_API_BASE = "http" + chr(58) + chr(47) + chr(47) + "127.0.0.1" + chr(58) + "7474"
+MIU_API_BASE = "http://localhost:8911/api/v2"
+SB_API_BASE = "http://127.0.0.1:7474"
 
 IGNORED_USERS = []
 BOT_USERS = ["nightbot", "streamelements", "streamlabs", "moobot", "fossabot", "mixitup", "wizebot", "kickbot", "botrix"]
@@ -55,20 +55,14 @@ ALERT_TO_MIU_COMMAND = {
 }
 # =========================================================================================================
 
-_S = chr(47)
-_C = chr(58)
-_D = chr(46)
-_HTTPS = "https" + _C + _S + _S
-_WSS = "wss" + _C + _S + _S
-
-SCOPES = ["".join(chr(c) for c in (104,116,116,112,115,58,47,47,119,119,119,46,103,111,111,103,108,101,97,112,105,115,46,99,111,109,47,97,117,116,104,47,121,111,117,116,117,98,101,46,102,111,114,99,101,45,115,115,108))]
-TW_ID_HOST = "id" + _D + "twitch" + _D + "tv"
-TW_API_HOST = "api" + _D + "twitch" + _D + "tv"
-TW_WS_HOST = "eventsub" + _D + "wss" + _D + "twitch" + _D + "tv"
-KICK_ID_HOST = "id" + _D + "kick" + _D + "com"
-KICK_API_HOST = "api" + _D + "kick" + _D + "com"
-KICK_WEB_HOST = "kick" + _D + "com"
-KICK_REDIRECT_URI = "http" + _C + _S + _S + "localhost" + _C + "8000" + _S + "kick_callback"
+SCOPES = ["https://www.googleapis.com/auth/youtube.force-ssl"]
+TW_ID_BASE = "https://id.twitch.tv"
+TW_API_BASE = "https://api.twitch.tv"
+TW_WS_URL = "wss://eventsub.wss.twitch.tv/ws"
+KICK_ID_BASE = "https://id." + "kick.com"
+KICK_API_BASE = "https://api." + "kick.com"
+KICK_WEB_BASE = "https://kick.com"
+DEFAULT_KICK_REDIRECT_URI = "http://localhost:8000/kick_callback"
 KICK_SCOPES = "user:read channel:read channel:write chat:write events:subscribe moderation:ban kicks:read channel:rewards:read ads:read"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -87,6 +81,7 @@ runtime_cfg = {
     "kick_channel": KICK_CHANNEL.strip().lower(),
     "kick_client_id": KICK_CLIENT_ID.strip(),
     "kick_client_secret": KICK_CLIENT_SECRET.strip(),
+    "kick_redirect_uri": DEFAULT_KICK_REDIRECT_URI,
     "bot_platform": str(BOT_PLATFORM or "mixitup").strip().lower(),
     "ignored_users": [u.strip().lower().lstrip("@") for u in IGNORED_USERS if u.strip()],
     "bot_users": [b.strip().lower().lstrip("@") for b in BOT_USERS if b.strip()],
@@ -113,6 +108,8 @@ def load_runtime_config():
                     runtime_cfg["kick_client_id"] = str(data["kick_client_id"]).strip()
                 if "kick_client_secret" in data:
                     runtime_cfg["kick_client_secret"] = str(data["kick_client_secret"]).strip()
+                if data.get("kick_redirect_uri"):
+                    runtime_cfg["kick_redirect_uri"] = str(data["kick_redirect_uri"]).strip()
                 if "bot_platform" in data:
                     bp = str(data["bot_platform"]).strip().lower()
                     runtime_cfg["bot_platform"] = "streamelements" if bp == "none" else bp
@@ -191,8 +188,11 @@ def save_activities(act_list):
         pass
 
 def _on_exit(*_args):
-    with lock:
-        save_activities(activities)
+    if lock.acquire(timeout=1.0):
+        try:
+            save_activities(activities)
+        finally:
+            lock.release()
 
 atexit.register(_on_exit)
 try:
@@ -438,7 +438,7 @@ def load_third_party_emotes():
                 add_pick(code, u, "Twitch", "Global Twitch")
     if kick_state.get("slug"):
         try:
-            k_url = _HTTPS + KICK_WEB_HOST + _S + "emotes" + _S + urllib.parse.quote(kick_state["slug"])
+            k_url = f"{KICK_WEB_BASE}/emotes/{urllib.parse.quote(kick_state['slug'])}"
             k_req = urllib.request.Request(k_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"})
             with urllib.request.urlopen(k_req, timeout=5) as resp:
                 kdata = json.loads(resp.read().decode("utf-8"))
@@ -449,7 +449,7 @@ def load_third_party_emotes():
                 for e in (grp.get("emotes") or []):
                     eid, ename = e.get("id"), e.get("name")
                     if eid and ename:
-                        eu = _HTTPS + "files" + _D + "kick" + _D + "com" + _S + "emotes" + _S + str(eid) + _S + "fullsize"
+                        eu = "https://files." + "kick.com" + f"/emotes/{eid}/fullsize"
                         add_pick(ename, eu, "Kick", sub, f"[emote:{eid}:{ename}]")
         except Exception:
             pass
@@ -459,11 +459,11 @@ def load_third_party_emotes():
         add_pick(ycode, yurl, "YouTube", "Channel Member Emotes", ycode)
     for yt_emo, yt_sub in YOUTUBE_BUILTIN_EMOTES:
         add_pick(yt_emo, "", "YouTube", yt_sub, yt_emo, glyph=yt_emo)
-    stv_sets = [("Global Set", _HTTPS + "7tv" + _D + "io" + _S + "v3" + _S + "emote-sets" + _S + "global")]
+    stv_sets = [("Global Set", "https://" + "7tv.io/v3/emote-sets/global")]
     if kick_state.get("broadcaster_id"):
-        stv_sets.insert(0, ("Kick Channel", _HTTPS + "7tv" + _D + "io" + _S + "v3" + _S + "users" + _S + "kick" + _S + str(kick_state["broadcaster_id"])))
+        stv_sets.insert(0, ("Kick Channel", "https://" + f"7tv.io/v3/users/kick/{kick_state['broadcaster_id']}"))
     if uid:
-        stv_sets.insert(0, ("Twitch Channel", _HTTPS + "7tv" + _D + "io" + _S + "v3" + _S + "users" + _S + "twitch" + _S + str(uid)))
+        stv_sets.insert(0, ("Twitch Channel", "https://" + f"7tv.io/v3/users/twitch/{uid}"))
     for sub_lbl, url in stv_sets:
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:
@@ -472,14 +472,14 @@ def load_third_party_emotes():
                 for e in elist:
                     name, eid = e.get("name"), e.get("id")
                     if name and eid:
-                        u = _HTTPS + "cdn" + _D + "7tv" + _D + "app" + _S + "emote" + _S + str(eid) + _S + "1x" + _D + "webp"
+                        u = "https://" + f"cdn.7tv.app/emote/{eid}/1x.webp"
                         new_map[name] = u
                         add_pick(name, u, "7TV", sub_lbl)
         except Exception:
             pass
-    bttv_sets = [("Global Set", _HTTPS + "api" + _D + "betterttv" + _D + "net" + _S + "3" + _S + "cached" + _S + "emotes" + _S + "global")]
+    bttv_sets = [("Global Set", "https://" + "api.betterttv.net/3/cached/emotes/global")]
     if uid:
-        bttv_sets.insert(0, ("Channel Set", _HTTPS + "api" + _D + "betterttv" + _D + "net" + _S + "3" + _S + "cached" + _S + "users" + _S + "twitch" + _S + str(uid)))
+        bttv_sets.insert(0, ("Channel Set", "https://" + f"api.betterttv.net/3/cached/users/twitch/{uid}"))
     for sub_lbl, url in bttv_sets:
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:
@@ -488,14 +488,14 @@ def load_third_party_emotes():
                 for e in elist:
                     code, eid = e.get("code"), e.get("id")
                     if code and eid:
-                        u = _HTTPS + "cdn" + _D + "betterttv" + _D + "net" + _S + "emote" + _S + str(eid) + _S + "1x"
+                        u = "https://" + f"cdn.betterttv.net/emote/{eid}/1x"
                         new_map[code] = u
                         add_pick(code, u, "BTTV", sub_lbl)
         except Exception:
             pass
-    ffz_sets = [("Global Set", _HTTPS + "api" + _D + "frankerfacez" + _D + "com" + _S + "v1" + _S + "set" + _S + "global")]
+    ffz_sets = [("Global Set", "https://api." + "frankerfacez.com" + "/v1/set/global")]
     if uid:
-        ffz_sets.insert(0, ("Channel Set", _HTTPS + "api" + _D + "frankerfacez" + _D + "com" + _S + "v1" + _S + "room" + _S + "id" + _S + str(uid)))
+        ffz_sets.insert(0, ("Channel Set", "https://api." + "frankerfacez.com" + f"/v1/room/id/{uid}"))
     for sub_lbl, url in ffz_sets:
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:
@@ -505,7 +505,7 @@ def load_third_party_emotes():
                         name, urls = e.get("name"), e.get("urls", {})
                         u = urls.get("1") or urls.get("2")
                         if name and u:
-                            full_u = ("https" + _C + u) if u.startswith(_S + _S) else u
+                            full_u = ("https:" + u) if u.startswith("//") else u
                             new_map[name] = full_u
                             add_pick(name, full_u, "FFZ", sub_lbl)
         except Exception:
@@ -523,7 +523,7 @@ def init_twitch_api():
         tw_auth["scopes"] = []
         return
     try:
-        req = urllib.request.Request(_HTTPS + TW_ID_HOST + _S + "oauth2" + _S + "validate")
+        req = urllib.request.Request(f"{TW_ID_BASE}/oauth2/validate")
         req.add_header("Authorization", f"OAuth {tw_auth['token']}")
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -538,7 +538,7 @@ def init_twitch_api():
 def twitch_helix(method, endpoint, params=None, body=None, return_json=False, silent=False):
     if not tw_auth["client_id"] or not tw_auth["user_id"]:
         return None if return_json else False
-    url = _HTTPS + TW_API_HOST + _S + "helix" + _S + endpoint + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    url = f"{TW_API_BASE}/helix/{endpoint}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8") if body else None, method=method)
     req.add_header("Authorization", f"Bearer {tw_auth['token']}")
     req.add_header("Client-Id", tw_auth["client_id"])
@@ -609,7 +609,7 @@ def refresh_kick_token():
                 "client_secret": csec,
                 "refresh_token": rtok
             }).encode("utf-8")
-            req = urllib.request.Request(_HTTPS + KICK_ID_HOST + _S + "oauth" + _S + "token", data=form, method="POST")
+            req = urllib.request.Request(f"{KICK_ID_BASE}/oauth/token", data=form, method="POST")
             req.add_header("Content-Type", "application/x-www-form-urlencoded")
             req.add_header("Accept", "application/json")
             req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -635,13 +635,13 @@ def build_kick_auth_url():
     qs = urllib.parse.urlencode({
         "response_type": "code",
         "client_id": cid,
-        "redirect_uri": KICK_REDIRECT_URI,
+        "redirect_uri": runtime_cfg.get("kick_redirect_uri") or DEFAULT_KICK_REDIRECT_URI,
         "scope": KICK_SCOPES,
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state
     })
-    return _HTTPS + KICK_ID_HOST + _S + "oauth" + _S + "authorize?" + qs
+    return f"{KICK_ID_BASE}/oauth/authorize?{qs}"
 
 def exchange_kick_code(code, state):
     if not code or not kick_pkce.get("verifier"):
@@ -653,11 +653,11 @@ def exchange_kick_code(code, state):
             "grant_type": "authorization_code",
             "client_id": kick_state["client_id"],
             "client_secret": kick_state["client_secret"],
-            "redirect_uri": KICK_REDIRECT_URI,
+            "redirect_uri": runtime_cfg.get("kick_redirect_uri") or DEFAULT_KICK_REDIRECT_URI,
             "code": code,
             "code_verifier": kick_pkce["verifier"]
         }).encode("utf-8")
-        req = urllib.request.Request(_HTTPS + KICK_ID_HOST + _S + "oauth" + _S + "token", data=form, method="POST")
+        req = urllib.request.Request(f"{KICK_ID_BASE}/oauth/token", data=form, method="POST")
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
         req.add_header("Accept", "application/json")
         req.add_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -679,7 +679,7 @@ def kick_api(method, endpoint, params=None, body=None, return_json=False, silent
     tok = kick_state.get("token", "")
     if not tok:
         return None if return_json else False
-    url = _HTTPS + KICK_API_HOST + _S + "public" + _S + "v1" + _S + endpoint.lstrip("/") + (f"?{urllib.parse.urlencode(params)}" if params else "")
+    url = f"{KICK_API_BASE}/public/v1/{endpoint.lstrip('/')}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8") if body else None, method=method)
     req.add_header("Authorization", f"Bearer {tok}")
     req.add_header("Accept", "application/json")
@@ -767,7 +767,7 @@ def fetch_kick_rewards():
                 break
     if not out and kick_state.get("slug"):
         try:
-            url = _HTTPS + KICK_WEB_HOST + _S + "api" + _S + "v2" + _S + "channels" + _S + urllib.parse.quote(kick_state["slug"])
+            url = f"{KICK_WEB_BASE}/api/v2/channels/{urllib.parse.quote(kick_state['slug'])}"
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -787,7 +787,7 @@ def refresh_kick_channel_info():
         kick_state["title"] = ""
         return
     try:
-        url = _HTTPS + KICK_WEB_HOST + _S + "api" + _S + "v2" + _S + "channels" + _S + urllib.parse.quote(slug)
+        url = f"{KICK_WEB_BASE}/api/v2/channels/{urllib.parse.quote(slug)}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=6) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -888,6 +888,31 @@ def _crosspost_twitch_raid(raider_name, viewers):
         if kick_state.get("broadcaster_id"):
             k_body["broadcaster_user_id"] = int(kick_state["broadcaster_id"])
         kick_api("POST", "chat", body=k_body, silent=True)
+
+kick_pub_key_pem = ""
+def verify_kick_webhook_sig(headers, raw_bytes):
+    global kick_pub_key_pem
+    sig_b64 = headers.get("Kick-Event-Signature", "")
+    msg_id = headers.get("Kick-Event-Message-Id", "")
+    msg_ts = headers.get("Kick-Event-Message-Timestamp", "")
+    if not (sig_b64 and msg_id and msg_ts):
+        return False
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        if not kick_pub_key_pem:
+            req = urllib.request.Request(f"{KICK_API_BASE}/public/v1/public-key", headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                kd = json.loads(resp.read().decode("utf-8"))
+            kick_pub_key_pem = ((kd.get("data") or {}).get("public_key") or kd.get("public_key") or "").strip()
+        if not kick_pub_key_pem:
+            return False
+        pub = serialization.load_pem_public_key(kick_pub_key_pem.encode("utf-8"))
+        signed_payload = f"{msg_id}.{msg_ts}.".encode("utf-8") + raw_bytes
+        pub.verify(base64.b64decode(sig_b64), signed_payload, padding.PKCS1v15(), hashes.SHA256())
+        return True
+    except Exception:
+        return False
 
 def process_kick_event(ev_type, payload):
     et = str(ev_type or "").lower()
@@ -1140,7 +1165,7 @@ def trigger_bot_command(reward_title, args="", prefer_type="", username="", spec
     payload = {
         "Platform": miu_plat,
         "Arguments": str(args),
-        "IgnoreRequirements": True
+        "IgnoreRequirements": False
     }
     if username:
         payload["Username"] = str(username)
@@ -1324,7 +1349,7 @@ def parse_twitch_emotes(emotes_tag):
         for pos in positions.split(","):
             if "-" in pos:
                 s, e = pos.split("-", 1)
-                emote_map[(int(s), int(e))] = _HTTPS + "static-cdn" + _D + "jtvnw" + _D + "net" + _S + "emoticons" + _S + "v2" + _S + str(eid) + _S + "default" + _S + "dark" + _S + "1" + _D + "0"
+                emote_map[(int(s), int(e))] = "https://" + f"static-cdn.jtvnw.net/emoticons/v2/{eid}/default/dark/1.0"
     return emote_map
 
 def parse_twitch_badge_list(badges_tag):
@@ -1377,7 +1402,7 @@ def build_rich_text(text, tw_emote_positions=None, yt_runs=None):
                 m_kick = re.fullmatch(r"\[emote:(\d+):([^\]]+)\]", tok)
                 if m_kick:
                     kid, kname = m_kick.group(1), m_kick.group(2)
-                    kurl = _HTTPS + "files" + _D + "kick" + _D + "com" + _S + "emotes" + _S + kid + _S + "fullsize"
+                    kurl = "https://files." + "kick.com" + f"/emotes/{kid}/fullsize"
                     out.append({"t": "e", "alt": kname, "url": kurl})
                 elif tok in local_emotes:
                     out.append({"t": "e", "alt": tok, "url": local_emotes[tok]})
@@ -1720,7 +1745,7 @@ def execute_twitch_slash(raw_text):
         add_msg("TW", "#9147ff", "Twitch Command", f"Unsupported or incomplete command: {raw_text}", is_system=True)
 
 async def eventsub_loop():
-    ws_url = _WSS + TW_WS_HOST + _S + "ws"
+    ws_url = TW_WS_URL
     last_bid = None
     while True:
         try:
@@ -1729,7 +1754,7 @@ async def eventsub_loop():
                 sid = welcome["payload"]["session"]["id"]
                 bid = tw_auth["user_id"]
                 last_bid = bid
-                if bid and ws_url == (_WSS + TW_WS_HOST + _S + "ws"):
+                if bid and ws_url == (TW_WS_URL):
                     subs = [
                         ("channel.channel_points_custom_reward_redemption.add", "1", {"broadcaster_user_id": bid}),
                         ("channel.follow", "2", {"broadcaster_user_id": bid, "moderator_user_id": bid}),
@@ -1745,7 +1770,7 @@ async def eventsub_loop():
                     ]
                     for s_type, ver, cond in subs:
                         twitch_helix("POST", "eventsub/subscriptions", body={"type": s_type, "version": ver, "condition": cond, "transport": {"method": "websocket", "session_id": sid}}, silent=True)
-                ws_url = _WSS + TW_WS_HOST + _S + "ws"
+                ws_url = TW_WS_URL
                 while True:
                     if tw_auth["user_id"] != last_bid:
                         break
@@ -1796,7 +1821,7 @@ async def eventsub_loop():
                         elif sub_type == "automod.message.hold":
                             add_msg("TW", "#f59e0b", ev.get("user_name", "Viewer"), f"[AutoMod Held] {ev.get('message', {}).get('text', '')}", ev.get("message_id", ""), ev.get("user_id", ""), [], "#fbbf24", is_alert=True, alert_bg="#b45309", is_automod=True)
         except Exception:
-            ws_url = _WSS + TW_WS_HOST + _S + "ws"
+            ws_url = TW_WS_URL
             await asyncio.sleep(5)
 
 def start_eventsub_thread():
@@ -1828,9 +1853,11 @@ def twitch_worker():
         tok = f"oauth:{raw_tok}"
         sock = None
         try:
-            sock = socket.socket()
-            sock.settimeout(75)
-            sock.connect(("irc" + _D + "chat" + _D + "twitch" + _D + "tv", 6667))
+            raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            raw_sock.settimeout(75)
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(raw_sock, server_hostname="irc.chat.twitch.tv")
+            sock.connect(("irc.chat.twitch.tv", 6697))
             sock.sendall(b"CAP REQ :twitch.tv/tags twitch.tv/commands\r\n")
             sock.sendall(f"PASS {tok}\r\n".encode("utf-8"))
             sock.sendall(f"NICK {ch}\r\n".encode("utf-8"))
@@ -1919,8 +1946,7 @@ def twitch_worker():
 
 def fetch_yt_title(video_id):
     try:
-        yt_base = _HTTPS + "www" + _D + "youtube" + _D + "com" + _S
-        oembed_url = yt_base + "oembed?url=" + yt_base + f"watch?v={video_id}&format=json"
+        oembed_url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
         with urllib.request.urlopen(oembed_url, timeout=4) as resp:
             info = json.loads(resp.read().decode("utf-8"))
             title = info.get("title", "").strip()
@@ -2140,19 +2166,21 @@ SHARED_ASSETS = r"""<meta charset="utf-8">
   };
   function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
   function escJs(s) { return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;'); }
+  function safeColor(c) { return /^#[0-9a-fA-F]{3,8}$/.test(String(c || '').trim()) ? String(c).trim() : '#efeff1'; }
+  function safeUrl(u) { return /^https:\/\//.test(String(u || '').trim()) ? escHtml(String(u).trim()) : ''; }
   function platFullName(p) { return p === 'TW' ? 'Twitch' : (p === 'YT1' ? 'YouTube (Horiz)' : (p === 'YT2' ? 'YouTube (Vert)' : (p === 'KICK' ? 'Kick' : p))); }
   function badgePrefix(m) {
     const plat = PLATFORMS[m.platform] || '';
     if (m.badges && m.badges.length) {
-      return plat + m.badges.map(b => `<img class="tw-badge" src="${b.url}" alt="${escHtml(b.title)}" title="${escHtml(b.title)}">`).join('');
+      return plat + m.badges.map(b => `<img class="tw-badge" src="${safeUrl(b.url)}" alt="${escHtml(b.title)}" title="${escHtml(b.title)}">`).join('');
     }
     return plat + (m.roles || []).map(r => ICONS[r] || '').join('');
   }
   function renderRich(m) {
     const html = (!m.rich || !m.rich.length)
       ? escHtml(m.text)
-      : m.rich.map(p => p.t === 'e' ? `<img class="emote" src="${p.url}" alt="${escHtml(p.alt)}" title="${escHtml(p.alt)}">` : escHtml(p.v)).join('');
-    return m.is_action ? `<span class="action-msg" style="color:${m.name_color}">${html}</span>` : html;
+      : m.rich.map(p => p.t === 'e' ? `<img class="emote" src="${safeUrl(p.url)}" alt="${escHtml(p.alt)}" title="${escHtml(p.alt)}">` : escHtml(p.v)).join('');
+    return m.is_action ? `<span class="action-msg" style="color:${safeColor(m.name_color)}">${html}</span>` : html;
   }
   function actCategory(badge) {
     const b = String(badge || '').toUpperCase();
@@ -2599,6 +2627,7 @@ def build_dock_page(show_act=True):
           <div class="conn-row"><span class="conn-lbl">Kick Username</span><input type="text" id="inpKickCh"></div>
           <div class="conn-row"><span class="conn-lbl">Client ID</span><input type="text" id="inpKickCid"></div>
           <div class="conn-row"><span class="conn-lbl">Client Secret</span><input type="password" id="inpKickSec" placeholder="(leave blank to keep)"></div>
+          <div class="conn-row"><span class="conn-lbl">OAuth Redirect URI (HTTPS domain or localhost)</span><input type="text" id="inpKickRedir" placeholder="http://localhost:8000/kick_callback"></div>
           <div style="display:flex;gap:4px;margin-top:4px;"><button type="button" onclick="saveConnSettings(true)">Save &amp; Authorize Kick</button><button type="button" class="disc-btn" onclick="discKick()">Disconnect</button></div>
           <div class="cust-2col" style="margin-top:5px;">
             <label class="cust-chk"><input type="checkbox" id="cfgShowAdKICK" checked onchange="saveUiCfg()"> Kick Ad Pill</label>
@@ -2815,7 +2844,6 @@ def build_dock_page(show_act=True):
     }}
     function resetUiCfg() {{
       uiCfg = JSON.parse(JSON.stringify(DEFAULT_CFG));
-      uiCfg.customOrders = {{}};
       uiCfg.customOrders = {{}};
       persistUiCfg();
       syncCfgInputs();
@@ -3103,6 +3131,7 @@ def build_dock_page(show_act=True):
         document.getElementById('inpTwCh').value = c.twitch_channel || '';
         document.getElementById('inpKickCh').value = c.kick_channel || '';
         document.getElementById('inpKickCid').value = c.kick_client_id || '';
+        const krEl = document.getElementById('inpKickRedir'); if (krEl) krEl.value = c.kick_redirect_uri || '';
         document.getElementById('inpBotPlat').value = c.bot_platform || 'mixitup';
         document.getElementById('inpBotUsers').value = (c.bot_users || []).join(', ');
         document.getElementById('inpIgnUsers').value = (c.ignored_users || []).join(', ');
@@ -3119,6 +3148,7 @@ def build_dock_page(show_act=True):
         kick_channel: document.getElementById('inpKickCh').value.trim(),
         kick_client_id: document.getElementById('inpKickCid').value.trim(),
         kick_client_secret: document.getElementById('inpKickSec').value.trim(),
+        kick_redirect_uri: (document.getElementById('inpKickRedir')?.value || '').trim(),
         bot_platform: document.getElementById('inpBotPlat').value,
         bot_users: document.getElementById('inpBotUsers').value,
         ignored_users: document.getElementById('inpIgnUsers').value,
@@ -3344,7 +3374,7 @@ def build_dock_page(show_act=True):
       const ban = document.getElementById('pinBanner'), body = document.getElementById('pinBody');
       if (!ban || !body) return;
       if (!pinObj || !uiCfg.showPin) {{ ban.style.display = 'none'; return; }}
-      body.innerHTML = `${{PLATFORMS[pinObj.platform]||''}}<strong style="color:${{pinObj.name_color||'#fff'}}">${{escHtml(pinObj.user)}}:</strong> ${{renderRich(pinObj)}}`;
+      body.innerHTML = `${{PLATFORMS[pinObj.platform]||''}}<strong style="color:${{safeColor(pinObj.name_color||'#fff')}}">${{escHtml(pinObj.user)}}:</strong> ${{renderRich(pinObj)}}`;
       ban.style.display = 'flex';
     }}
     function pinMsg(id) {{ fetch('/pin', {{method:'POST', body:JSON.stringify({{id}})}}); }}
@@ -3835,7 +3865,7 @@ def build_dock_page(show_act=True):
         list.innerHTML = `<div style="font-size:11px;color:#adadb8;grid-column:span 4;">No ${{platFullName(activeCpTab)}} rewards found.</div>`;
         return;
       }}
-      list.innerHTML = items.map(r => `<button class="cp-item" style="border-left:3px solid ${{r.color}}" onclick="triggerCP('${{escJs(r.title)}}','${{r.platform||'TW'}}')"><span class="cp-title">${{escHtml(r.title)}}</span><span class="cp-cost">${{r.cost}}</span></button>`).join('');
+      list.innerHTML = items.map(r => `<button class="cp-item" style="border-left:3px solid ${{safeColor(r.color)}}" onclick="triggerCP('${{escJs(r.title)}}','${{r.platform||'TW'}}')"><span class="cp-title">${{escHtml(r.title)}}</span><span class="cp-cost">${{r.cost}}</span></button>`).join('');
     }}
     async function toggleCP(forceReload=false) {{
       closePopups('cpMenu');
@@ -3919,7 +3949,7 @@ def build_dock_page(show_act=True):
       let html = '';
       for (const [sub, items] of groups.entries()) {{
         html += `<div class="em-sub-hdr">${{escHtml(sub)}} (${{items.length}})</div><div class="em-grid">` +
-          items.map(e => `<button type="button" class="em-item" title="${{escHtml(e.code)}} (${{escHtml(sub)}})" onclick="insertEmote('${{escJs(e.ins||e.code)}}','${{e.src}}')">${{e.glyph ? `<span style="font-size:19px;line-height:24px;">${{e.glyph}}</span>` : `<img src="${{e.url}}" loading="lazy">`}}<span class="em-code">${{escHtml(e.code)}}</span></button>`).join('') +
+          items.map(e => `<button type="button" class="em-item" title="${{escHtml(e.code)}} (${{escHtml(sub)}})" onclick="insertEmote('${{escJs(e.ins||e.code)}}','${{e.src}}')">${{e.glyph ? `<span style="font-size:19px;line-height:24px;">${{e.glyph}}</span>` : `<img src="${{safeUrl(e.url)}}" loading="lazy">`}}<span class="em-code">${{escHtml(e.code)}}</span></button>`).join('') +
           `</div>`;
       }}
       body.innerHTML = html;
@@ -4013,7 +4043,7 @@ def build_dock_page(show_act=True):
             lastActId = a.id; const e = document.getElementById('actEmpty'); if (e) e.remove();
             if (a.badge === 'OUTGOING RAID') showRaidPopup(a.detail);
             const r = document.createElement('div'); r.className = 'act-row'; r.dataset.cat = actCategory(a.badge); r.dataset.atype = actTypeKey(a.badge); r.dataset.plat = a.platform || 'TW'; r.title = `${{a.user}}: ${{a.detail}}`;
-            r.innerHTML = `${{PLATFORMS[a.platform]||''}}<span class="act-badge" style="background:${{a.color}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
+            r.innerHTML = `${{PLATFORMS[a.platform]||''}}<span class="act-badge" style="background:${{safeColor(a.color)}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
             actFeed.prepend(r);
             while (actFeed.children.length > 200) actFeed.removeChild(actFeed.lastChild);
           }}
@@ -4060,8 +4090,8 @@ def build_dock_page(show_act=True):
           const canCard = !m.is_alert && !m.is_system && !isHost;
           const safeLogin = escJs(m.login || m.user);
           const userSpan = canCard
-            ? `<span class="user clickable" title="Click for user card & mod actions" style="color:${{m.name_color}}" onclick="event.stopPropagation();openUserCard('${{m.platform}}','${{safeLogin}}','${{safeUser}}','${{safeUid}}','${{safeMid}}')">${{escHtml(m.user)}}:</span>`
-            : `<span class="user" style="color:${{m.name_color}}">${{escHtml(m.user)}}:</span>`;
+            ? `<span class="user clickable" title="Click for user card & mod actions" style="color:${{safeColor(m.name_color)}}" onclick="event.stopPropagation();openUserCard('${{m.platform}}','${{safeLogin}}','${{safeUser}}','${{safeUid}}','${{safeMid}}')">${{escHtml(m.user)}}:</span>`
+            : `<span class="user" style="color:${{safeColor(m.name_color)}}">${{escHtml(m.user)}}:</span>`;
           const tsSpan = (!m.is_alert && !m.is_system && m.ts) ? `<span class="msg-ts">${{escHtml(m.ts)}}</span>` : '';
           div.innerHTML = `${{repCtx}}${{tsSpan}}${{badgePrefix(m)}}${{qolPill}}${{userSpan}}<span class="msg-body">${{renderRich(m)}}</span>${{mod}}`;
           feed.appendChild(div);
@@ -4112,7 +4142,7 @@ OVERLAY_VERT_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
         div.className = 'msg' + (m.is_raider ? ' raider-msg' : (m.is_first ? ' first-msg' : ''));
         div.dataset.mid = m.id;
         if (FADE_SEC > 0) div.dataset.exp = String(Date.now() + FADE_SEC * 1000);
-        div.innerHTML = `${{badgePrefix(m)}}<span class="user" style="color:${{m.name_color}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span>`;
+        div.innerHTML = `${{badgePrefix(m)}}<span class="user" style="color:${{safeColor(m.name_color)}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span>`;
         feed.appendChild(div); while (feed.children.length > 30) feed.removeChild(feed.firstChild);
       }}
     }} catch (e) {{}}
@@ -4134,7 +4164,7 @@ OVERLAY_HORIZ_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
   const HIDE_PLATS = new Set((QS.get('hide') || '').toUpperCase().split(',').filter(Boolean));
   if (CUSTOM_FONT > 0) document.body.style.fontSize = CUSTOM_FONT + 'px';
   let lastMsgId = 0, lastRev = 0, recentMsgs = [], posX = null, lastTime = null, lastChatActivity = 0;
-  function renderItem(m) {{ return `<span class="hmsg">${{badgePrefix(m)}}<span class="user" style="color:${{m.name_color}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span></span><span class="sep">&bull;</span>`; }}
+  function renderItem(m) {{ return `<span class="hmsg">${{badgePrefix(m)}}<span class="user" style="color:${{safeColor(m.name_color)}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span></span><span class="sep">&bull;</span>`; }}
   function rebuild(resetToStart) {{
     const bar = document.getElementById('bar'), track = document.getElementById('track');
     if (!recentMsgs.length) {{ track.innerHTML = ''; posX = null; bar.style.opacity = '0'; return; }}
@@ -4296,7 +4326,7 @@ ACT_ONLY_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
         for (const a of payload.activities) if (a.id > lastActId) {{
           lastActId = a.id; const e = document.getElementById('actEmpty'); if (e) e.remove();
           const r = document.createElement('div'); r.className = 'act-row'; r.dataset.cat = actCategory(a.badge); r.dataset.atype = actTypeKey(a.badge); r.dataset.plat = a.platform || 'TW'; r.title = `${{a.user}}: ${{a.detail}}`;
-          r.innerHTML = `<span class="act-plat">${{PLATFORMS[a.platform]||''}}</span><span class="act-badge" style="background:${{a.color}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
+          r.innerHTML = `<span class="act-plat">${{PLATFORMS[a.platform]||''}}</span><span class="act-badge" style="background:${{safeColor(a.color)}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
           actFeed.prepend(r);
           while (actFeed.children.length > 200) actFeed.removeChild(actFeed.lastChild);
         }}
@@ -4312,6 +4342,10 @@ CHAT_ONLY_DOCK_PAGE = build_dock_page(False)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        super().end_headers()
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
@@ -4340,6 +4374,7 @@ class Handler(BaseHTTPRequestHandler):
                 "twitch_channel": runtime_cfg["twitch_channel"],
                 "kick_channel": runtime_cfg["kick_channel"],
                 "kick_client_id": runtime_cfg["kick_client_id"],
+                "kick_redirect_uri": runtime_cfg.get("kick_redirect_uri") or DEFAULT_KICK_REDIRECT_URI,
                 "bot_platform": runtime_cfg["bot_platform"],
                 "bot_users": runtime_cfg["bot_users"],
                 "has_tw_token": bool(runtime_cfg["twitch_token"]),
@@ -4413,9 +4448,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(rewards).encode("utf-8"))
     def do_POST(self):
         global act_reset_id, tts_enabled, tts_volume, pinned_msg
+        origin = self.headers.get("Origin", "")
+        if origin and not re.match(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$", origin, re.I):
+            self.send_response(403); self.end_headers()
+            return
+        raw_bytes = b""
         try:
             raw_len = int(self.headers.get("Content-Length", 0))
-            body = json.loads(self.rfile.read(raw_len)) if raw_len > 0 else {}
+            raw_bytes = self.rfile.read(raw_len) if raw_len > 0 else b""
+            body = json.loads(raw_bytes) if raw_bytes else {}
         except Exception:
             body = {}
         ok = True
@@ -4430,6 +4471,8 @@ class Handler(BaseHTTPRequestHandler):
                 runtime_cfg["kick_client_id"] = str(body["kick_client_id"]).strip()
             if body.get("kick_client_secret"):
                 runtime_cfg["kick_client_secret"] = str(body["kick_client_secret"]).strip()
+            if body.get("kick_redirect_uri"):
+                runtime_cfg["kick_redirect_uri"] = str(body["kick_redirect_uri"]).strip()
             if body.get("bot_platform"):
                 runtime_cfg["bot_platform"] = str(body["bot_platform"]).strip().lower()
             if "bot_users" in body:
@@ -4513,6 +4556,9 @@ class Handler(BaseHTTPRequestHandler):
                 runtime_cfg["macros"] = [{"label": str(m.get("label", "")).strip(), "text": str(m.get("text", "")).strip()} for m in body["macros"] if str(m.get("label", "")).strip() and str(m.get("text", "")).strip()]
                 save_runtime_config()
         elif self.path == "/kick_webhook":
+            if not verify_kick_webhook_sig(self.headers, raw_bytes):
+                self.send_response(401); self.end_headers()
+                return
             ev_type = self.headers.get("Kick-Event-Type") or body.get("event") or body.get("type") or ""
             process_kick_event(ev_type, body)
         elif self.path == "/connect":
@@ -4839,4 +4885,4 @@ if __name__ == "__main__":
     threading.Thread(target=kick_worker, daemon=True).start()
     threading.Thread(target=start_eventsub_thread, daemon=True).start()
     print("OBS Multi-Chat running at http://localhost:8000")
-    QuietThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+    QuietThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
