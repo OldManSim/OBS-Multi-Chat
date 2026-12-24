@@ -1,10 +1,10 @@
-# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio) — v1.2.0
+# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio) — v1.2.1
 
 Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio or Meld Studio Dock** and **transparent stream overlays**—with zero subscriptions or third-party cloud relays.
 
 ## Table of Contents
 - [Screenshots](#screenshots)
-- [What's New in v1.2.0](#whats-new-in-v120)
+- [What's New in v1.2.1](#whats-new-in-v121)
 - [Quick Start & Installation](#quick-start--installation)
 - [Platform Setup](#platform-setup)
 - [OBS Studio & Meld Studio Docks](#obs-studio--meld-studio-docks)
@@ -12,26 +12,28 @@ Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Hori
 - [Full Feature & Customization Reference](#full-feature--customization-reference)
 - [Supported Slash Commands & Troubleshooting](#supported-slash-commands--troubleshooting)
 
-## What's New in v1.2.0 (Security Hardening)
-- **Encrypted Twitch IRC (TLS/SSL Port 6697):** Twitch chat and OAuth tokens now connect exclusively over TLS (irc.chat.twitch.tv:6697) instead of plaintext port 6667.
-- **Localhost-Only Server Binding (127.0.0.1:8000) & CSRF Guard:** Locks the local dock server strictly to 127.0.0.1 and blocks cross-origin browser POST requests (403).
-- **Mix It Up Safeguards Respected:** Updated Developer API calls to "IgnoreRequirements": False so user roles, cooldowns, and currency rules are always honored.
-- **Kick Webhook RSA Signature Verification & Custom Redirect URI:** Verifies Kick's Kick-Event-Signature public key on incoming webhooks (401 on invalid signatures) and adds a configurable **OAuth Redirect URI** setting in **Platforms → Kick** for HTTPS domains/tunnels.
-- **Hardened Payload Sanitization & Headers:** Enforced strict URL (https://) and hex color sanitization alongside X-Content-Type-Options: nosniff and X-Frame-Options: SAMEORIGIN headers.
-- **Transparent Plain-Text Endpoints, Non-Admin Launcher & Pinned Dependencies:** Removed all encoded URL builders, removed unnecessary UAC admin elevation (-Verb RunAs) from Start_OBS.bat, and pinned exact dependency versions in `requirements.txt`.
+## What's New in v1.2.1
+- **Security & Reliability Hardening:**
+  - **Encrypted Twitch IRC (TLS/SSL Port 6697):** Twitch chat and OAuth tokens connect exclusively over TLS (`irc.chat.twitch.tv:6697`) instead of plaintext port 6667.
+  - **Localhost-Only Binding (`127.0.0.1:8000`), DNS-Rebinding & CSRF Protection:** Locks the local dock server strictly to `127.0.0.1`, validates `Host` and `Origin` headers (`403` on unauthorized requests), and enforces `X-Content-Type-Options: nosniff` and `X-Frame-Options: SAMEORIGIN`.
+  - **Mix It Up Safeguards Respected:** Developer API calls use `"IgnoreRequirements": False` so user roles, cooldowns, and currency rules are always honored.
+  - **Kick Webhook RSA-SHA256 Signature Verification & Custom Redirect URI:** Verifies Kick's `Kick-Event-Signature` public key on incoming webhooks (`401` on invalid signatures) and adds a configurable **OAuth Redirect URI** in **Settings → Platforms → Kick** for HTTPS domains/tunnels.
+  - **Plain-Text Endpoints, Non-Admin Launcher & Pinned Dependencies:** Uses clean human-readable URLs, non-admin startup in `Start_OBS.bat` (with automatic Chrome-to-Edge pop-out fallback), and pinned versions in `requirements.txt`.
+- **Stream Controls & Quality-of-Life Upgrades:**
+  - **Live-Only `Snooze +5m` & 4-Stage Ad Timer:** Cycles **Grey (Idle) → Yellow (`<2m` Warning) → Green (Active) → Red (`ADS OVER`)**, and lights up **`Snooze +5m`** only when Twitch is live with a scheduled ad break and available snoozes.
+  - **Stream Tools Popup (`Macros | Chat TTS | Quick Tests`):** Combines Quick Macros, Windows TTS with volume slider, and Quick Event/Chat Tests into one compact 3-tab popup.
+  - **Chat Scroll Lock & Real Platform Pinning:** Adds a quick scroll-lock toggle beside the `Chat` button and broadcasts message pins (`📌`) to Twitch announcements and YouTube live chat.
+  - **Streamlined Settings & 4-Way Layout Customization:** Adds one-click Layout Presets, clean dropdown controls, movable invisible spacers (`◀ ▲ ▼ ▶`), whole-section reordering (`▲ ▼`), Activity Feed drag-resizing, and automatic layout sync between OBS docks and pop-out windows.
+  - **Built-In Updates & Diagnostics:** Includes a read-only GitHub release & Python dependency version checker plus an auto-pruning 7-day `error_log.txt` (with automatic token redaction) under **Settings → General**.
 
 ## What's New in v1.1.0
 - **6-Tab Settings Drawer (`General | Visuals | Platforms | Overlays | Activity | Bots`):** Organized controls with a version tag and direct **Help** link.
-- **Click-to-Nudge Layout Lock (`🔒` / `🔓`):** Unlock the dock to reveal compact `◀`/`▶` and `▲`/`▼` arrows on bars, platform pills, buttons, and panels—rearrange anything and lock it in place.
+- **Click-to-Nudge Layout Lock (`🔒` / `🔓`):** Unlock the dock to rearrange bars, platform pills, buttons, and sections—then lock it in place.
 - **Dark & Light Themes:** Switch between Dark Mode and Light Mode live under **Visuals**.
-- **Twitch & Kick Ad Timers (`ADS` Pills):** Live idle, `<2m` warning (red), and active commercial countdown (green) pills in the top bar.
-- **Pinned Messages (`📌`):** Pin any chat message to a top or bottom banner and unpin anytime.
 - **Live Outgoing Raid Countdown:** Starting `/raid` shows a green `🚀 Raiding [Channel] (90s)` countdown pill with a **Cancel** button, turning red (`🚀 Raid Sent!`) on completion.
 - **Cross-Platform Twitch Raid Notice:** Optionally auto-post customizable raid welcome messages to YouTube and Kick when raided on Twitch.
 - **Expanded Viewer List (`👥`):** Separates active chatters and non-chatters under **TWITCH**, **YOUTUBE (HORIZ)**, **YOUTUBE (VERT)**, **KICK**, and **🤖 BOTS**.
-- **Color-Coded Quick Tests (`🧪`):** Preview Twitch, YouTube, and Kick alerts, chat messages, TTS, and overlays with one click without saving test events to history.
-- **Live Stream Title & Category Updaters:** Update stream titles and categories/games directly inside **Platforms** or via the optional **Stream Info Bar**.
-- **Toggleable Hover Hints:** Built-in hover tooltips on controls (enabled by default, toggleable under **Visuals**).
+- **Live Stream Title & Category Updaters:** Update stream titles and categories/games directly inside **Platforms**.
 
 ## Screenshots
 ![Screenshot 1](Screenshots/Screenshots%20(1).png)
@@ -62,13 +64,13 @@ Copy pre-configured overlay URLs directly from **`⚙ Settings → Overlays`** a
 
 ## Full Feature & Customization Reference
 - **6-Tab Settings Menu (`⚙ Settings`):**
-  - **General:** Master platform toggles (Twitch, YT Horiz, YT Vert, Kick), Viewer List toggles (`Viewer List Tab`, `🤖 Bots List`, `Include Non-Chatters`), and **Reset Layout**.
-  - **Visuals:** Dark/Light theme, font family & size, compact rows, timestamps, `@mention` audio chime, Activity display toggles, panel placement (Top/Bottom & Left/Right), individual bar/button visibility toggles, **Hover Hints** toggle, **Unlock Layout**, and platform display order (`▲`/`▼`).
-  - **Platforms:** Per-platform credentials, Ad Pill & Viewer List toggles, Cross-Platform Raid Notice template, live Stream Title & Category updaters, and color-coded alert/chat test buttons.
+  - **General:** Master platform toggles (Twitch, YT Horiz, YT Vert, Kick), 1-click Dock URL copy buttons, Viewer List position & bot/non-chatter toggles, **Updates & Diagnostics** checker (`error_log.txt`), and **Reset All Layout & Visuals**.
+  - **Visuals:** Quick Layout Presets (`Default`, `Compact`, `Pop-Out Window`, `Minimal`), Dark/Light theme, row density, font family & size, Twitch Ad Pill & `Snooze +5m` visibility, panel placement, collapsible fine-tuning drawer, and platform display order (`▲`/`▼`).
+  - **Platforms:** Per-platform credentials, Kick custom OAuth Redirect URI, Cross-Platform Raid Notice template, live Stream Title & Category updaters, and color-coded alert/chat test buttons.
   - **Overlays:** Platform visibility filters and 1-click URL builders for Vertical and Horizontal overlays.
   - **Activity:** Filter visible event types (`Follows`, `Subs/Members`, `Gift Subs`, `Bits/SC/Kicks`, `Channel Points`, `Raids`, `Shoutouts`, `Hype/Streaks`, `Bot/System`).
   - **Bots:** Connect **Mix It Up**, **Streamer.bot**, or **StreamElements**, manage bot/ignored user lists, create custom quick macros, and import commands directly from your bot.
-- **Moderation, Chat & Audio Tools:** Click any username for a profile card with session message history, `@ Reply`, Shoutout, Timeout, Ban/Hide, and Unban; approve/deny held AutoMod & YouTube messages; toggle **Shield**, **Slow**, **Emote-Only**, **Sub-Only**, and **Clear Chat**; trigger Channel Points (`25¢`), Emotes (Twitch, Kick, YouTube, 7TV, BTTV, FFZ), Quick Macros (`⚡`), Built-in Windows TTS with hover volume slider (`🔇`/`🔊`), and Quick Tests (`🧪`).
+- **Moderation, Chat & Audio Tools:** Click any username for a profile card with session message history, `@ Reply`, Shoutout, Timeout, Ban/Hide, and Unban; approve/deny held AutoMod & YouTube messages; toggle **Shield**, **Slow**, **Emote-Only**, **Sub-Only**, and **Clear Chat**; trigger Channel Points (`25¢`), Emotes (Twitch, Kick, YouTube, 7TV, BTTV, FFZ), and open **Stream Tools (`🧰`)** for Quick Macros, Windows TTS with volume slider, and Quick Tests.
 
 ## Supported Slash Commands & Troubleshooting
 - **Twitch & Cross-Platform Commands:** Type `/` in the chat box for autocomplete (`/raid`, `/unraid`, `/shoutout`, `/title`, `/game`, `/marker`, `/commercial`, `/announce`, `/shield`, `/slow`, `/emoteonly`, `/subscribers`, `/followers`, `/uniquechat`, `/clear`, `/timeout`, `/ban`, `/unban`, `/vip`, `/mod`, `/w`).
