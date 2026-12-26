@@ -1,9 +1,10 @@
-# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio) — v1.2.1
+# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio) — v1.2.2
 
 Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio or Meld Studio Dock** and **transparent stream overlays**—with zero subscriptions or third-party cloud relays.
 
 ## Table of Contents
 - [Screenshots](#screenshots)
+- [What's New in v1.2.2](#whats-new-in-v122)
 - [What's New in v1.2.1](#whats-new-in-v121)
 - [Quick Start & Installation](#quick-start--installation)
 - [Platform Setup](#platform-setup)
@@ -11,6 +12,11 @@ Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Hori
 - [Transparent Stream Overlays](#transparent-stream-overlays)
 - [Full Feature & Customization Reference](#full-feature--customization-reference)
 - [Supported Slash Commands & Troubleshooting](#supported-slash-commands--troubleshooting)
+
+## What's New in v1.2.2
+- **Multi-Platform Raid & Stream End Popup (`🚀 RAID`):** Launch raids or shoutouts across **Twitch**, **Kick**, **YouTube Horizontal**, and **YouTube Vertical** from one top-bar button, with live 90s Twitch raid countdown, **Raid Now**, **Cancel**, and one-click **YouTube Studio Live Control Room** tabs for Live Redirect.
+- **One-Click End YouTube Broadcasts:** End **YouTube Horizontal**, **YouTube Vertical**, or **Both** directly from the Raid & Stream End popup via the YouTube Data API.
+- **Clean Platform-Only Pinning (`📌`):** Pins messages directly to Twitch, YouTube, and Kick (`/pin`) while logging **`PINNED`** and **`UNPINNED`** cleanly in the Activity Feed without dock banner clutter or echo spam.
 
 ## What's New in v1.2.1
 - **Security & Reliability Hardening:**
