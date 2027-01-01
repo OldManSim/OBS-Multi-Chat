@@ -9,7 +9,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
-APP_VERSION = "v1.2.2"
+APP_VERSION = "v1.3.0"
 GITHUB_URL = "https://github.com/OldManSim/OBS-Multi-Chat"
 
 # ================= DEFAULT SETTINGS (Overridable in UI Settings -> Connections / Macros) =================
@@ -93,6 +93,8 @@ runtime_cfg = {
     "raid_crosspost": False,
     "raid_cross_msg": DEFAULT_RAID_CROSS_MSG,
     "save_error_log": True,
+    "user_notes": {},
+    "recent_raids": [],
     "ui_cfg": {}
 }
 
@@ -183,6 +185,10 @@ def load_runtime_config():
                     runtime_cfg["save_error_log"] = bool(data["save_error_log"])
                 if isinstance(data.get("ui_cfg"), dict):
                     runtime_cfg["ui_cfg"] = data["ui_cfg"]
+                if isinstance(data.get("user_notes"), dict):
+                    runtime_cfg["user_notes"] = {str(k).lower(): str(v)[:300] for k, v in data["user_notes"].items() if str(v).strip()}
+                if isinstance(data.get("recent_raids"), list):
+                    runtime_cfg["recent_raids"] = [str(x).strip() for x in data["recent_raids"] if str(x).strip()][:8]
                 if "raid_cross_msg" in data and str(data["raid_cross_msg"]).strip():
                     runtime_cfg["raid_cross_msg"] = str(data["raid_cross_msg"]).strip()
         except Exception:
@@ -1725,12 +1731,35 @@ def execute_twitch_slash(raw_text):
     if cmd == "/raid":
         u = lookup_twitch_user(arg)
         if not u:
+            add_activity("TW", arg or "Unknown", "RAID OFFLINE", f"Could not find Twitch channel '{arg}'.", "#dc2626", persist=True, show_in_chat=False)
             add_msg("TW", "#9147ff", "Raid", f"Could not find Twitch user '{arg}'.", is_system=True)
             return
-        if twitch_helix("POST", "raids", {"from_broadcaster_id": bid, "to_broadcaster_id": u["id"]}, return_json=True) is not None:
-            t_disp = u.get("display_name", arg)
-            add_activity("TW", t_disp, "OUTGOING RAID", f"Raid started to {t_disp}! (90s countdown)", "#059669", persist=False, show_in_chat=False)
+        t_disp = u.get("display_name", arg)
+        url = f"{TW_API_BASE}/helix/raids?" + urllib.parse.urlencode({"from_broadcaster_id": bid, "to_broadcaster_id": u["id"]})
+        req = urllib.request.Request(url, method="POST")
+        req.add_header("Authorization", f"Bearer {tw_auth['token']}")
+        req.add_header("Client-Id", tw_auth["client_id"])
+        try:
+            with urllib.request.urlopen(req, timeout=6):
+                pass
+            rr = [x for x in runtime_cfg.get("recent_raids", []) if x.lower() != t_disp.lower()]
+            runtime_cfg["recent_raids"] = ([t_disp] + rr)[:6]
+            save_runtime_config()
+            add_activity("TW", t_disp, "OUTGOING RAID", f"Raid started to {t_disp}! (90s countdown)", "#059669", persist=True, show_in_chat=False)
             add_msg("TW", "#10b981", "Raid", f"\U0001f680 Outgoing raid started to {t_disp}! (90s countdown)", is_alert=True, alert_bg="#059669")
+        except urllib.error.HTTPError as e:
+            err_raw = e.read().decode("utf-8", errors="ignore")
+            low_e = err_raw.lower()
+            if "cannot be raided" in low_e or "disabled" in low_e:
+                add_activity("TW", t_disp, "RAID BLOCKED", f"{t_disp} has raids disabled! (Do not raid)", "#dc2626", persist=True, show_in_chat=False)
+            elif "offline" in low_e or "not live" in low_e:
+                add_activity("TW", t_disp, "RAID OFFLINE", f"{t_disp} is offline on Twitch.", "#d97706", persist=True, show_in_chat=False)
+            else:
+                add_activity("TW", t_disp, "RAID ERROR", f"Raid to {t_disp} failed ({e.code}): {err_raw[:140]}", "#dc2626", persist=True, show_in_chat=False)
+            add_msg("TW", "#dc2626", "Raid", f"Raid to {t_disp} rejected: {err_raw or e.reason}", is_system=True)
+        except Exception as e:
+            add_activity("TW", t_disp, "RAID ERROR", f"Raid to {t_disp} failed: {e}", "#dc2626", persist=True, show_in_chat=False)
+            add_msg("TW", "#dc2626", "Raid", f"Raid error: {e}", is_system=True)
     elif cmd == "/unraid":
         if twitch_helix("DELETE", "raids", {"broadcaster_id": bid}):
             add_msg("TW", "#9147ff", "Raid", "Outgoing Twitch raid cancelled.", is_alert=True, alert_bg="#b45309")
@@ -1765,6 +1794,7 @@ def execute_twitch_slash(raw_text):
         if twitch_helix("POST", "channels/commercial", body={"broadcaster_id": bid, "length": sec}, return_json=True) is not None:
             ad_state["tw"]["active_until"] = int(time.time()) + sec
             ad_state["tw"]["duration"] = sec
+            add_activity("TW", "Twitch Ads", "AD BREAK", f"Started {sec}s commercial break!", "#0284c7", persist=False, show_in_chat=False)
             add_msg("TW", "#9147ff", "Twitch Command", f"Started {sec}s commercial break.", is_alert=True, alert_bg="#0284c7")
     elif cmd in ["/announce", "/announceblue", "/announcegreen", "/announceorange", "/announcepurple"] and arg:
         cmap = {"/announce": "primary", "/announceblue": "blue", "/announcegreen": "green", "/announceorange": "orange", "/announcepurple": "purple"}
@@ -1935,6 +1965,7 @@ async def eventsub_loop():
                             ad_state["tw"]["active_until"] = int(time.time()) + dur
                             ad_state["tw"]["duration"] = dur
                             ad_state["tw"]["next_at"] = 0
+                            add_activity("TW", "Twitch Ads", "AD BREAK", f"{dur}s commercial break started!", "#0284c7", persist=False, show_in_chat=False)
                         elif sub_type == "automod.message.hold":
                             add_msg("TW", "#f59e0b", ev.get("user_name", "Viewer"), f"[AutoMod Held] {ev.get('message', {}).get('text', '')}", ev.get("message_id", ""), ev.get("user_id", ""), [], "#fbbf24", is_alert=True, alert_bg="#b45309", is_automod=True)
         except Exception:
@@ -2095,6 +2126,12 @@ def _parse_pytchat_runs(c):
         threading.Thread(target=load_third_party_emotes, daemon=True).start()
     return runs if runs else None
 
+YT_NAME_COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#2dd4bf", "#fb923c", "#60a5fa", "#c084fc", "#4ade80", "#facc15", "#f87171"]
+def yt_user_color(name):
+    s = str(name or "Viewer")
+    h = sum((i + 1) * ord(ch) for i, ch in enumerate(s))
+    return YT_NAME_COLORS[h % len(YT_NAME_COLORS)]
+
 def yt_api_poll_loop(yt, slot, video_id, chat_id):
     slot_upper = slot.upper()
     page_token = None
@@ -2153,7 +2190,7 @@ def yt_api_poll_loop(yt, slot, video_id, chat_id):
                     add_msg(slot_upper, "#f59e0b", author_name, f"[YT Held] {held_txt}", mid, auth.get("channelId", ""), [], "#fbbf24", is_alert=True, alert_bg="#b45309", is_automod=True)
                 elif mtype == "textMessageEvent":
                     roles = (["host"] if auth.get("isChatOwner") else []) + (["mod"] if auth.get("isChatModerator") else []) + (["sub"] if auth.get("isChatSponsor") else [])
-                    add_msg(slot_upper, "#ff0033", author_name, snip.get("displayMessage", ""), mid, auth.get("channelId", ""), roles, "#ff6b81")
+                    add_msg(slot_upper, "#ff0033", author_name, snip.get("displayMessage", ""), mid, auth.get("channelId", ""), roles, yt_user_color(author_name))
             first_pass = False
             time.sleep(max(res.get("pollingIntervalMillis", 4000) / 1000.0, 4.5))
         except Exception as e:
@@ -2225,7 +2262,7 @@ def yt_worker(slot, video_id):
                             add_activity(slot_upper, author_name, f"GIFT {amt}".strip(), msg_txt or "sent a YouTube gift!", "#ec4899", raw_msg=msg_txt)
                         else:
                             roles = ["host"] if getattr(c.author, "isChatOwner", False) else (["mod"] if getattr(c.author, "isChatModerator", False) else []) + (["sub"] if getattr(c.author, "isChatSponsor", False) else [])
-                            add_msg(slot_upper, "#ff0033", author_name, msg_txt, cid_str, getattr(c.author, "channelId", ""), roles, "#ff6b81", yt_runs=_parse_pytchat_runs(c))
+                            add_msg(slot_upper, "#ff0033", author_name, msg_txt, cid_str, getattr(c.author, "channelId", ""), roles, yt_user_color(author_name), yt_runs=_parse_pytchat_runs(c))
                     time.sleep(0.5)
                 active_yt[slot]["connected"] = False
             elif yt and active_yt[slot]["chat_id"]:
@@ -2325,13 +2362,21 @@ SHARED_ASSETS = r"""<meta charset="utf-8"><link rel="icon" type="image/svg+xml" 
 def build_dock_page(show_act=True):
     act_block = '<div id="actSection"><div class="act-hdr"><span>ACTIVITY FEED</span><div style="display:flex;align-items:center;gap:6px;"><select id="actFilter" onchange="applyActFilter()"><option value="all">All</option><option value="gifts">Super Chats/Gifts/Kicks</option><option value="cp">Channel Points</option><option value="subs">Subs/Members</option><option value="social">Follows/Raids/SO</option><option value="other">Bot / System</option></select><span class="act-tog" title="Shrink Activity Feed" onclick="stepActH(-35)">&#8722;</span><span class="act-tog" title="Expand Activity Feed" onclick="stepActH(35)">+</span><span class="act-clr" onclick="clearAct()">Clear</span><span class="act-tog" title="Activity Feed Settings" onclick="openActSettings()">⚙</span><span class="act-tog" id="actTog" onclick="toggleAct()">Hide</span></div></div><div id="actFeed"><div class="act-empty" id="actEmpty">Waiting for events...</div></div><div id="actResizeBar" title="Drag up or down to resize Activity Feed"></div></div>' if show_act else ''
     return rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
-  :root {{ --chat-font: 13px; --chat-family: sans-serif; --msg-pad: 5px 8px; --ts-disp: none; }}
+    :root {{ --chat-font: 13px; --chat-family: sans-serif; --msg-pad: 5px 8px; --ts-disp: none; --accent: #9147ff; --mention-bg: rgba(234, 179, 8, 0.16); --first-bg: rgba(20, 184, 166, 0.14); --raid-bg: rgba(16, 185, 129, 0.16); }}
+  #chatFilterBar {{ display:flex; gap:4px; align-items:center; padding:3px 6px; background:#121216; border-bottom:1px solid #26262c; flex-shrink:0; }}
+  .cf-pill {{ font-size:9.5px; font-weight:bold; padding:1px 6px; border-radius:10px; background:#1f1f25; color:#a1a1aa; border:1px solid #32323b; cursor:pointer; }}
+  .cf-pill:hover {{ color:#fff; border-color:var(--accent); }}
+  .cf-pill.active {{ background:var(--accent); color:#fff; border-color:var(--accent); }}
+  .rchip {{ display:inline-flex; align-items:center; gap:3px; padding:1px 6px; background:#23232b; border:1px solid #3f3f46; border-radius:10px; font-size:9.5px; color:#e4e4e7; cursor:pointer; }}
+  .rchip:hover {{ border-color:#10b981; color:#fff; }}
+  body.row-cards .msg {{ margin:3px 6px; border-radius:6px; border:1px solid #2b2b34; }}
+  body.row-flat .msg {{ background:transparent !important; border-bottom:1px solid #222228; }}
   body {{ margin:0; background:#18181b; color:#efeff1; font-family:sans-serif; font-size:13px; display:flex; flex-direction:column; height:100vh; position:relative; overflow:hidden; }}
   .bar {{ display:flex; gap:4px; padding:4px 6px; background:#0e0e10; border-bottom:1px solid #26262c; align-items:center; flex-wrap:wrap; }}
   input[type=text], input[type=password], select.cfg-inp {{ flex:1; min-width:0; background:#1f1f23; color:#fff; border:1px solid #333; padding:4px 6px; font-size:11px; border-radius:2px; }}
   #replyText {{ flex:8; min-width:110px; }}
   body:not(.drag-unlocked) #replyInputRow .flex-spacer {{ flex:0; min-width:0; width:0; padding:0; margin:0; overflow:hidden; }}
-  button {{ background:#9147ff; color:#fff; border:none; padding:4px 7px; font-size:11px; font-weight:bold; cursor:pointer; border-radius:2px; }}
+  button {{ background:var(--accent); color:#fff; border:none; padding:4px 7px; font-size:11px; font-weight:bold; cursor:pointer; border-radius:2px; }}
   .disc-btn {{ background:#27272a; color:#a1a1aa; padding:4px 5px; font-size:10px; }} .disc-btn:hover {{ background:#dc2626; color:#fff; }}
   .swap-btn {{ background:#27272a; color:#e4e4e7; border:1px solid #3f3f46; padding:3px 6px; font-size:11px; }} .swap-btn:hover {{ background:#9147ff; color:#fff; border-color:#a970ff; }}
   .yt-act-btn {{ background:#b91c1c; transition:background 0.2s; display:inline-flex; align-items:center; }} .yt-act-btn:hover {{ background:#dc2626; }}
@@ -2364,6 +2409,8 @@ def build_dock_page(show_act=True):
   #raidBarPill.active {{ background:#15803d; color:#fff; border-color:#22c55e; box-shadow:0 0 8px rgba(34,197,94,0.45); cursor:default; }}
   #raidBarPill.sent {{ background:#dc2626; color:#fff; border-color:#ef4444; box-shadow:0 0 8px rgba(239,68,68,0.55); cursor:default; }}
   #raidBarPill .raid-x {{ background:rgba(0,0,0,0.38); color:#fff; border:none; border-radius:2px; padding:1px 5px; font-size:9.5px; cursor:pointer; }} #raidBarPill .raid-x:hover {{ background:#000; }}
+  #raidBarNow {{ opacity:0.45; pointer-events:none; cursor:not-allowed; transition:background 0.25s, opacity 0.25s, box-shadow 0.25s; }}
+  #raidBarNow.ready {{ opacity:1; pointer-events:auto; cursor:pointer; background:#10b981 !important; color:#052e16 !important; font-weight:bold; box-shadow:0 0 8px rgba(16,185,129,0.85); }}
   .status-bar {{ display:flex; gap:4px; align-items:center; padding:3px 6px; background:#121216; border-bottom:1px solid #2c2c34; font-size:10.5px; color:#adadb8; flex-wrap:wrap; }}
   .live-pill {{ display:inline-flex; align-items:center; gap:4px; padding:2px 6px; border-radius:3px; background:#1f1f25; font-weight:bold; border:1px solid #2c2c35; }}
   .live-pill .plat-logo {{ margin-right:0; }}
@@ -2440,9 +2487,9 @@ def build_dock_page(show_act=True):
   .msg:nth-child(even) {{ background:#202025; }} .msg:hover {{ background:#2c2c34; }}
   .msg-ts {{ display:var(--ts-disp); font-size:10px; color:#71717a; margin-right:4px; font-variant-numeric:tabular-nums; }}
   .msg.bot-row {{ opacity:0.85; border-left:2px solid #52525b; }}
-  .msg.mention-row {{ background:rgba(234, 179, 8, 0.16) !important; border-left:3px solid #eab308; }}
-  .msg.first-row {{ background:rgba(20, 184, 166, 0.14) !important; border-left:3px solid #14b8a6; }}
-  .msg.raider-row {{ background:rgba(16, 185, 129, 0.16) !important; border-left:3px solid #10b981; }}
+  .msg.mention-row {{ background:var(--mention-bg) !important; border-left:3px solid #eab308; }}
+  .msg.first-row {{ background:var(--first-bg) !important; border-left:3px solid #14b8a6; }}
+  .msg.raider-row {{ background:var(--raid-bg) !important; border-left:3px solid #10b981; }}
   .msg.deleted-row {{ opacity:0.45; }} .msg.deleted-row .msg-body {{ text-decoration:line-through; }}
   .msg.alert-card {{ border-left:4px solid #fff; margin:2px 4px; border-radius:3px; font-weight:500; }}
   .reply-ctx {{ font-size:10.5px; color:#a1a1aa; margin-bottom:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
@@ -2569,7 +2616,7 @@ def build_dock_page(show_act=True):
     <span class="ad-pill" id="adPillTW" title="Twitch Ad Status (Grey = Idle, Yellow = &lt;2m Warning, Green = Active, Red = Ads Over)"><span class="plat-logo"><svg width="11" height="11" viewBox="0 0 24 24"><path fill="#9147ff" d="M4.265 3 3 6.236v13.223h4.502V21l2.531.85 2.392-2.391h3.658l4.923-4.924V3H4.265zm15.052 10.691-2.813 2.814h-4.502l-2.391 2.391v-2.391H5.813V4.688h13.504v9.003z"/><path fill="#fff" d="M15.38 7.922h1.687v4.922H15.38zm-4.641 0h1.688v4.922h-1.688z"/></svg></span><span id="adTxtTW">ADS</span></span>
     <button type="button" class="snz-btn" id="btnSnoozeTW" disabled title="Snooze next Twitch ad break by 5m (lights up when live with upcoming ad)" onclick="snoozeTwAd()">Snooze +5m</button>
     <span class="ad-pill" id="adPillKICK" title="Kick Ad Status (Grey = Idle, Yellow = &lt;2m Warning, Green = Active, Red = Ads Over)"><span class="plat-logo"><svg width="11" height="11" viewBox="0 0 24 24"><rect width="24" height="24" rx="4" fill="#53fc18"/><path fill="#0b0e0f" d="M6 5h4v5l4.5-5H19l-5.5 6.2L19.5 19h-4.7L10 13.5V19H6V5z"/></svg></span><span id="adTxtKICK">ADS</span></span>
-    <div id="raidBarPill" title="Start or manage Twitch Raid" onclick="toggleRaidMenu()"><span id="raidBarTxt">&#128640; RAID</span><button type="button" id="raidBarNow" class="raid-x" style="display:none;background:#047857;" title="Execute Twitch Raid Immediately" onclick="event.stopPropagation();raidNow()">Raid Now</button><button type="button" id="raidBarCancel" class="raid-x" style="display:none;" title="Cancel Outgoing Twitch Raid" onclick="event.stopPropagation();cancelRaid()">Cancel</button></div>
+    <div id="raidBarPill" title="Start or manage Twitch Raid" onclick="toggleRaidMenu()"><span id="raidBarTxt">&#128640; RAID</span><button type="button" id="raidBarNow" class="raid-x" style="display:none;" disabled title="Unlocks after 30s ? opens Twitch Stream Manager & target channel" onclick="event.stopPropagation();raidNow()">Raid Now</button><button type="button" id="raidBarCancel" class="raid-x" style="display:none;" title="Cancel Outgoing Twitch Raid" onclick="event.stopPropagation();cancelRaid()">Cancel</button></div>
     <span class="flex-spacer" id="spTop1" title="Empty Spacer (moves items left/right)"></span>
     <span class="flex-spacer" id="spTop2" title="Empty Spacer (moves items left/right)"></span>
     <button class="cust-btn" id="lockLayoutBtn" title="Lock / Unlock Rearrange Layout" onclick="toggleDragLock()">&#128274;</button>
@@ -2592,6 +2639,7 @@ def build_dock_page(show_act=True):
   <div id="pinBanner"><span>📌</span><span class="pin-body" id="pinBody"></span><button type="button" class="pin-unpin" onclick="unpinMsg()">Unpin</button></div>
   <div id="mainArea" onclick="closePopups('');closeUserCard()">
     <div id="feedWrap">
+      <div id="chatFilterBar"><span style="font-size:9.5px;font-weight:bold;color:#71717a;margin-right:2px;">FILTER:</span><button type="button" class="cf-pill active" id="cfAll" onclick="setChatFilter('all')">All</button><button type="button" class="cf-pill" id="cfMentions" onclick="setChatFilter('mentions')">@Mentions</button><button type="button" class="cf-pill" id="cfFirst" onclick="setChatFilter('first')">First-Time</button><button type="button" class="cf-pill" id="cfStaff" onclick="setChatFilter('staff')">Mods / VIPs</button></div>
       <div id="feed" onscroll="checkScroll()"></div>
       <div id="pausePill" onclick="event.stopPropagation();jumpBottom()">Paused — Jump to latest ↓</div>
     </div>
@@ -2671,6 +2719,13 @@ def build_dock_page(show_act=True):
           <label class="conn-lbl">Font Size<select id="cfgFontSize" class="cfg-inp" onchange="saveUiCfg()"><option value="11">11px</option><option value="12">12px</option><option value="13">13px</option><option value="14">14px</option><option value="15">15px</option><option value="16">16px</option><option value="18">18px</option></select></label>
           <label class="conn-lbl">Twitch Ad Pill<select id="cfgAdStyleSel" class="cfg-inp" onchange="onAdStyleChange(this.value)"><option value="color">4-Stage Color</option><option value="neutral">Neutral Grey</option><option value="hide">Hidden</option></select></label>
           <label class="conn-lbl">Ad Snooze Btn<select id="cfgSnoozeStyleSel" class="cfg-inp" onchange="uiCfg.showSnooze=(this.value!=='hide');saveUiCfg()"><option value="show">Shown (Snooze +5m)</option><option value="hide">Hidden</option></select></label>
+          <label class="conn-lbl">Row Style<select id="cfgRowStyle" class="cfg-inp" onchange="saveUiCfg()"><option value="striped">Classic Striped</option><option value="cards">Rounded Cards</option><option value="flat">Minimal Flat</option></select></label>
+          <label class="conn-lbl">Accent Color<input type="color" id="cfgAccentColor" value="#9147ff" style="width:100%;height:24px;border:1px solid #3f3f46;background:#1f1f23;cursor:pointer;" onchange="saveUiCfg()"></label>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:5px;font-size:10px;">
+          <label class="cust-chk"><input type="color" id="cfgMentionCol" value="#eab308" style="width:20px;height:18px;border:none;background:none;" onchange="saveUiCfg()"> @Mention</label>
+          <label class="cust-chk"><input type="color" id="cfgFirstCol" value="#14b8a6" style="width:20px;height:18px;border:none;background:none;" onchange="saveUiCfg()"> First-Time</label>
+          <label class="cust-chk"><input type="color" id="cfgRaiderCol" value="#10b981" style="width:20px;height:18px;border:none;background:none;" onchange="saveUiCfg()"> Raider</label>
         </div>
       </div>
       <div class="cust-sec">
@@ -2695,6 +2750,10 @@ def build_dock_page(show_act=True):
           <label class="cust-chk"><input type="checkbox" id="cfgShowBtnEm" checked onchange="saveUiCfg()"> Emotes Button</label>
           <label class="cust-chk"><input type="checkbox" id="cfgShowBtnTools" checked onchange="saveUiCfg()"> Tools (&#129520;) Btn</label>
           <label class="cust-chk"><input type="checkbox" id="cfgShowScrollLock" checked onchange="saveUiCfg()"> Scroll Lock Btn</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowMarker" checked onchange="saveUiCfg()"> Marker (&#128681;) Btn</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowClip" checked onchange="saveUiCfg()"> Clip (&#127916;) Btn</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowPoll" checked onchange="saveUiCfg()"> Poll (&#128202;) Btn</label>
+          <label class="cust-chk"><input type="checkbox" id="cfgShowFilterBar" checked onchange="saveUiCfg()"> Chat Filter Bar</label>
           <label class="cust-chk"><input type="checkbox" id="cfgShowCharCnt" checked onchange="saveUiCfg()"> Char Counter</label>
           <label class="cust-chk"><input type="checkbox" id="cfgShowTimestamps" onchange="saveUiCfg()"> Chat Timestamps</label>
           <label class="cust-chk"><input type="checkbox" id="cfgMentionChime" onchange="saveUiCfg()"> @Mention Chime</label>
@@ -2897,17 +2956,24 @@ def build_dock_page(show_act=True):
       </div>
     </div>
   </div>
-  <div id="raidMenu" class="popup-menu" style="top:32px;bottom:auto;left:6px;right:auto;width:min(310px,calc(100vw - 12px));">
+  <div id="raidMenu" class="popup-menu" style="top:32px;bottom:auto;left:6px;right:auto;width:min(330px,calc(100vw - 12px));">
     <div style="font-size:10.5px;font-weight:bold;color:#e4e4e7;display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;"><span>&#128640; Multi-Platform Raid &amp; Stream End</span><span style="cursor:pointer;padding:0 3px;" onclick="toggleRaidMenu()">&#10005;</span></div>
     <div class="cust-sec" style="margin-bottom:5px;">
       <span class="cust-sec-title">Send Raid / Shoutout</span>
-      <input type="text" id="raidTargetInp" placeholder="Channel name or YouTube URL..." style="width:100%;box-sizing:border-box;margin-bottom:5px;">
+      <input type="text" id="raidTargetInp" placeholder="Channel name or YouTube URL..." oninput="onRaidTargetInput()" style="width:100%;box-sizing:border-box;margin-bottom:4px;">
+      <div id="raidTargetStatus" style="font-size:10px;color:#a1a1aa;min-height:14px;margin-bottom:4px;">Type a Twitch username to check LIVE status...</div>
+      <div id="recentRaidsBox" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:5px;"></div>
       <div class="cust-2col" style="margin-bottom:5px;">
         <label class="cust-chk"><input type="checkbox" id="raidChkTW" checked> Twitch (/raid)</label>
-        <label class="cust-chk"><input type="checkbox" id="raidChkKICK" checked> Kick (/raid)</label>
-        <label class="cust-chk"><input type="checkbox" id="raidChkYT1" checked> YT Horiz (Chat)</label>
-        <label class="cust-chk"><input type="checkbox" id="raidChkYT2" checked> YT Vert (Chat)</label>
+        <label class="cust-chk"><input type="checkbox" id="raidChkKICK"> Kick (/raid)</label>
+        <label class="cust-chk"><input type="checkbox" id="raidChkYT1"> YT Horiz (Chat)</label>
+        <label class="cust-chk"><input type="checkbox" id="raidChkYT2"> YT Vert (Chat)</label>
       </div>
+      <div style="display:flex;gap:4px;margin-bottom:4px;">
+        <input type="text" id="raidCustomMsgInp" placeholder="Raid msg ({{target}})..." onchange="saveRaidMsgPref()" style="font-size:10px;">
+        <button type="button" style="font-size:9.5px;padding:3px 6px;" onclick="copyRaidMsg()">Copy Msg</button>
+      </div>
+      <label class="cust-chk" style="margin-bottom:4px;font-size:10px;color:#86efac;"><input type="checkbox" id="raidAutoPostMsg" onchange="saveRaidMsgPref()"> Auto-post raid message to Twitch chat</label>
       <label class="cust-chk" style="margin-bottom:6px;font-size:10px;color:#d8b4fe;"><input type="checkbox" id="raidOpenYtStudio" checked> Open YT Studio Live Control Room (for Live Redirect)</label>
       <div style="display:flex;gap:4px;align-items:center;">
         <button type="button" style="flex:1;background:#059669;" onclick="submitMultiRaid()">Launch Raid</button>
@@ -2920,6 +2986,38 @@ def build_dock_page(show_act=True):
         <button type="button" class="disc-btn" style="flex:1;color:#fca5a5;" onclick="endYtStreams(['yt1'])">End YT Horiz</button>
         <button type="button" class="disc-btn" style="flex:1;color:#fca5a5;" onclick="endYtStreams(['yt2'])">End YT Vert</button>
         <button type="button" class="disc-btn" style="flex:1;background:#991b1b;color:#fff;" onclick="endYtStreams(['yt1','yt2'])">End Both</button>
+      </div>
+    </div>
+  </div>
+  <div id="pollMenu" class="popup-menu">
+    <div style="font-size:10.5px;font-weight:bold;color:#e4e4e7;display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><span>&#128202; Twitch Polls &amp; Predictions</span><span style="cursor:pointer;padding:0 3px;" onclick="togglePollMenu()">&#10005;</span></div>
+    <div class="plat-tabs">
+      <button type="button" class="ptab active" id="tabPPPoll" onclick="switchPPTab('poll')">Poll</button>
+      <button type="button" class="ptab" id="tabPPPred" onclick="switchPPTab('pred')">Prediction</button>
+    </div>
+    <div id="activePPBox" style="margin-bottom:5px;"></div>
+    <div id="panePPPoll" class="cust-stack">
+      <input type="text" id="pollTitleInp" placeholder="Poll question (max 60 chars)...">
+      <div class="cust-2col">
+        <input type="text" id="pollOpt1" placeholder="Choice 1">
+        <input type="text" id="pollOpt2" placeholder="Choice 2">
+        <input type="text" id="pollOpt3" placeholder="Choice 3 (opt)">
+        <input type="text" id="pollOpt4" placeholder="Choice 4 (opt)">
+      </div>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <select id="pollDurSel" class="cfg-inp"><option value="30">30s</option><option value="60" selected>60s</option><option value="120">2m</option><option value="300">5m</option></select>
+        <button type="button" style="flex:2;" onclick="createPollOrPred('poll')">Start Poll</button>
+      </div>
+    </div>
+    <div id="panePPPred" class="cust-stack" style="display:none;">
+      <input type="text" id="predTitleInp" placeholder="Prediction question (max 45 chars)...">
+      <div class="cust-2col">
+        <input type="text" id="predOpt1" value="Yes" placeholder="Outcome 1 (Blue)">
+        <input type="text" id="predOpt2" value="No" placeholder="Outcome 2 (Pink)">
+      </div>
+      <div style="display:flex;gap:4px;align-items:center;">
+        <select id="predDurSel" class="cfg-inp"><option value="60">1m</option><option value="120" selected>2m</option><option value="300">5m</option></select>
+        <button type="button" style="flex:2;" onclick="createPollOrPred('prediction')">Start Prediction</button>
       </div>
     </div>
   </div>
@@ -2961,6 +3059,9 @@ def build_dock_page(show_act=True):
       <button class="cp-btn" id="btnCP" title="Channel Points" onclick="toggleCP()"><svg width="15" height="15" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#d4d4d8" stroke="#71717a" stroke-width="1.5"/><circle cx="12" cy="12" r="7.5" fill="none" stroke="#a1a1aa" stroke-width="0.8" stroke-dasharray="2,1.5"/><text x="12" y="15" text-anchor="middle" font-size="8.5" font-weight="bold" fill="#27272a" font-family="sans-serif">25&cent;</text></svg></button>
       <button class="cp-btn" id="btnEm" title="Emotes" onclick="toggleEmotes()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#facc15" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.5 2.2 2 3.5 2s2.5-.5 3.5-2" stroke-linecap="round"/><circle cx="9" cy="9.5" r="1" fill="#facc15"/><circle cx="15" cy="9.5" r="1" fill="#facc15"/></svg></button>
       <button class="cp-btn" id="btnTools" title="Tools: Quick Macros, Chat TTS &amp; Quick Tests" onclick="toggleToolsMenu()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#bf94ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></button>
+      <button class="cp-btn" id="btnMarker" title="Create Twitch Stream Marker" onclick="quickMarker()">&#128681;</button>
+      <button class="cp-btn" id="btnClip" title="Create &amp; Copy 30s Twitch Clip" onclick="quickClip()">&#127916;</button>
+      <button class="cp-btn" id="btnPoll" title="Twitch Polls &amp; Predictions" onclick="togglePollMenu()">&#128202;</button>
       <span class="flex-spacer" id="spBot1" title="Empty Spacer"></span>
       <span class="flex-spacer" id="spBot2" title="Empty Spacer"></span>
       <button class="mode-btn shield" id="modeShield" title="Toggle Shield Mode (Twitch)" onclick="toggleMode('shield')">&#128737; Shield</button>
@@ -3069,6 +3170,15 @@ def build_dock_page(show_act=True):
       showBtnTest: true,
       showBtnTools: true,
       showScrollLock: true,
+      showMarker: true,
+      showClip: true,
+      showPoll: true,
+      showFilterBar: true,
+      rowStyle: 'striped',
+      accentColor: '#9147ff',
+      mentionColor: '#eab308',
+      firstColor: '#14b8a6',
+      raiderColor: '#10b981',
       showSnooze: true,
       showHints: true,
       dragUnlocked: false,
@@ -3213,6 +3323,13 @@ def build_dock_page(show_act=True):
     }};
     function applyUiCfg() {{
       document.body.classList.toggle('light-theme', uiCfg.theme === 'light');
+      document.body.classList.toggle('row-cards', uiCfg.rowStyle === 'cards');
+      document.body.classList.toggle('row-flat', uiCfg.rowStyle === 'flat');
+      document.documentElement.style.setProperty('--accent', safeColor(uiCfg.accentColor || '#9147ff'));
+      const hexToRgba = (h, a) => {{ const c = safeColor(h).replace('#',''); const n = parseInt(c.length===3?c.split('').map(x=>x+x).join(''):c.slice(0,6), 16); return `rgba(${{(n>>16)&255}}, ${{(n>>8)&255}}, ${{n&255}}, ${{a}})`; }};
+      document.documentElement.style.setProperty('--mention-bg', hexToRgba(uiCfg.mentionColor || '#eab308', 0.18));
+      document.documentElement.style.setProperty('--first-bg', hexToRgba(uiCfg.firstColor || '#14b8a6', 0.16));
+      document.documentElement.style.setProperty('--raid-bg', hexToRgba(uiCfg.raiderColor || '#10b981', 0.18));
       document.documentElement.style.setProperty('--chat-font', uiCfg.fontSize + 'px');
       document.documentElement.style.setProperty('--chat-family', uiCfg.fontFamily || 'sans-serif');
       document.documentElement.style.setProperty('--msg-pad', uiCfg.compactChat ? '2px 8px' : '5px 8px');
@@ -3299,6 +3416,10 @@ def build_dock_page(show_act=True):
       document.getElementById('btnEm').style.display = uiCfg.showBtnEm ? 'inline-flex' : 'none';
       const bScr0 = document.getElementById('btnScrollLock'); if (bScr0) bScr0.style.display = uiCfg.showScrollLock !== false ? 'inline-flex' : 'none';
       const bTls = document.getElementById('btnTools'); if (bTls) bTls.style.display = (uiCfg.showBtnMac || uiCfg.showBtnTTS || uiCfg.showBtnTest !== false) ? 'inline-flex' : 'none';
+      const bMrk = document.getElementById('btnMarker'); if (bMrk) bMrk.style.display = uiCfg.showMarker !== false ? 'inline-flex' : 'none';
+      const bClp = document.getElementById('btnClip'); if (bClp) bClp.style.display = uiCfg.showClip !== false ? 'inline-flex' : 'none';
+      const bPol = document.getElementById('btnPoll'); if (bPol) bPol.style.display = uiCfg.showPoll !== false ? 'inline-flex' : 'none';
+      const cfBar = document.getElementById('chatFilterBar'); if (cfBar) cfBar.style.display = uiCfg.showFilterBar !== false ? 'flex' : 'none';
       applyHoverHints();
       applyDragLayout();
       document.getElementById('charCount').style.display = uiCfg.showCharCnt ? '' : 'none';
@@ -3360,6 +3481,15 @@ def build_dock_page(show_act=True):
       const thEl = document.getElementById('cfgTheme'); if (thEl) thEl.value = uiCfg.theme || 'dark';
       document.getElementById('cfgFontFamily').value = uiCfg.fontFamily || 'sans-serif';
       document.getElementById('cfgFontSize').value = uiCfg.fontSize || 13;
+      const rsEl = document.getElementById('cfgRowStyle'); if (rsEl) rsEl.value = uiCfg.rowStyle || 'striped';
+      const acEl = document.getElementById('cfgAccentColor'); if (acEl) acEl.value = safeColor(uiCfg.accentColor || '#9147ff');
+      const mcEl = document.getElementById('cfgMentionCol'); if (mcEl) mcEl.value = safeColor(uiCfg.mentionColor || '#eab308');
+      const fcEl = document.getElementById('cfgFirstCol'); if (fcEl) fcEl.value = safeColor(uiCfg.firstColor || '#14b8a6');
+      const rcEl = document.getElementById('cfgRaiderCol'); if (rcEl) rcEl.value = safeColor(uiCfg.raiderColor || '#10b981');
+      const cMrk = document.getElementById('cfgShowMarker'); if (cMrk) cMrk.checked = uiCfg.showMarker !== false;
+      const cClp = document.getElementById('cfgShowClip'); if (cClp) cClp.checked = uiCfg.showClip !== false;
+      const cPol = document.getElementById('cfgShowPoll'); if (cPol) cPol.checked = uiCfg.showPoll !== false;
+      const cFlt = document.getElementById('cfgShowFilterBar'); if (cFlt) cFlt.checked = uiCfg.showFilterBar !== false;
     }}
     function saveUiCfg() {{
       const actPosEl = document.getElementById('cfgActPos'); if (actPosEl) uiCfg.actPos = actPosEl.value;
@@ -3409,6 +3539,15 @@ def build_dock_page(show_act=True):
       const thEl = document.getElementById('cfgTheme'); if (thEl) uiCfg.theme = thEl.value || 'dark';
       uiCfg.fontFamily = document.getElementById('cfgFontFamily').value || 'sans-serif';
       uiCfg.fontSize = Number(document.getElementById('cfgFontSize').value || 13);
+      const rsEl2 = document.getElementById('cfgRowStyle'); if (rsEl2) uiCfg.rowStyle = rsEl2.value || 'striped';
+      const acEl2 = document.getElementById('cfgAccentColor'); if (acEl2) uiCfg.accentColor = acEl2.value || '#9147ff';
+      const mcEl2 = document.getElementById('cfgMentionCol'); if (mcEl2) uiCfg.mentionColor = mcEl2.value || '#eab308';
+      const fcEl2 = document.getElementById('cfgFirstCol'); if (fcEl2) uiCfg.firstColor = fcEl2.value || '#14b8a6';
+      const rcEl2 = document.getElementById('cfgRaiderCol'); if (rcEl2) uiCfg.raiderColor = rcEl2.value || '#10b981';
+      const cMrk2 = document.getElementById('cfgShowMarker'); if (cMrk2) uiCfg.showMarker = cMrk2.checked;
+      const cClp2 = document.getElementById('cfgShowClip'); if (cClp2) uiCfg.showClip = cClp2.checked;
+      const cPol2 = document.getElementById('cfgShowPoll'); if (cPol2) uiCfg.showPoll = cPol2.checked;
+      const cFlt2 = document.getElementById('cfgShowFilterBar'); if (cFlt2) uiCfg.showFilterBar = cFlt2.checked;
       persistUiCfg();
       applyUiCfg();
     }}
@@ -3925,8 +4064,10 @@ def build_dock_page(show_act=True):
         : '<div style="color:#71717a;">No recent messages cached.</div>';
       const safeUser = escJs(displayUser);
       const safeLogin = escJs(clean);
-      card.innerHTML = `<div class="uc-hdr"><div style="flex:1;"><strong>${{escHtml(displayUser)}}</strong> <span class="uc-meta">(${{escHtml(platFullName(platform))}})</span><div class="uc-meta" id="ucSubMeta">Loading profile...</div></div><span style="cursor:pointer;font-weight:bold;" onclick="closeUserCard()">✕</span></div><div class="uc-hist">${{histHtml}}</div><div class="uc-acts"><button class="mbtn rep" onclick="replyToUser('${{safeUser}}','${{platform}}','${{escJs(msgId)}}');closeUserCard()">@ Reply</button>${{platform==='TW'?`<button class="mbtn app" onclick="quickSO('${{safeLogin}}','${{safeUser}}','${{escJs(userId)}}');closeUserCard()">Shoutout</button>`:''}}<button class="mbtn to" onclick="cardMod('timeout','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">Timeout 5m</button><button class="mbtn ban" onclick="cardMod('ban','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">${{platform==='TW'||platform==='KICK'?'Ban':'Hide'}}</button><button class="mbtn undo" onclick="cardMod('unban','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">Unban</button></div>`;
+      card.innerHTML = `<div class="uc-hdr"><div style="flex:1;"><strong>${{escHtml(displayUser)}}</strong> <span class="uc-meta">(${{escHtml(platFullName(platform))}})</span><div class="uc-meta" id="ucSubMeta">Loading profile...</div></div><span style="cursor:pointer;font-weight:bold;" onclick="closeUserCard()">✕</span></div><div class="uc-hist">${{histHtml}}</div><div style="display:flex;gap:4px;margin:4px 0;"><input type="text" id="ucNoteInp" placeholder="Private viewer note..." style="font-size:10px;"><button type="button" style="font-size:9.5px;padding:2px 6px;" onclick="saveUserNote('${{safeLogin}}')">Save Note</button></div><div class="uc-acts"><button class="mbtn rep" onclick="replyToUser('${{safeUser}}','${{platform}}','${{escJs(msgId)}}');closeUserCard()">@ Reply</button>${{platform==='TW'?`<button class="mbtn app" onclick="quickSO('${{safeLogin}}','${{safeUser}}','${{escJs(userId)}}');closeUserCard()">Shoutout</button>`:''}}<button class="mbtn to" onclick="cardMod('timeout','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">Timeout 5m</button><button class="mbtn ban" onclick="cardMod('ban','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">${{platform==='TW'||platform==='KICK'?'Ban':'Hide'}}</button><button class="mbtn undo" onclick="cardMod('unban','${{platform}}','${{escJs(msgId)}}','${{escJs(userId)}}')">Unban</button></div>`;
       card.style.display = 'block';
+      const nInp = document.getElementById('ucNoteInp');
+      if (nInp) nInp.value = (window._userNotesCache && window._userNotesCache[clean.toLowerCase()]) || '';
       try {{
         const info = await (await fetch('/user_info?platform=' + encodeURIComponent(platform) + '&login=' + encodeURIComponent(clean) + '&user_id=' + encodeURIComponent(userId || ''))).json();
         const parts = [];
@@ -3949,10 +4090,16 @@ def build_dock_page(show_act=True):
       const open = m.style.display === 'block';
       m.style.display = open ? 'none' : 'block';
       if (!open) {{
-        const cTW = document.getElementById('raidChkTW'); if (cTW) cTW.checked = !!uiCfg.plats.TW;
-        const cK = document.getElementById('raidChkKICK'); if (cK) cK.checked = !!uiCfg.plats.KICK;
-        const cY1 = document.getElementById('raidChkYT1'); if (cY1) cY1.checked = !!uiCfg.plats.YT1;
-        const cY2 = document.getElementById('raidChkYT2'); if (cY2) cY2.checked = !!uiCfg.plats.YT2;
+        const saved = JSON.parse(localStorage.getItem('obsRaidTargets') || 'null');
+        const cTW = document.getElementById('raidChkTW'); if (cTW) cTW.checked = saved ? !!saved.tw : !!uiCfg.plats.TW;
+        const cK = document.getElementById('raidChkKICK'); if (cK) cK.checked = saved ? !!saved.kick : false;
+        const cY1 = document.getElementById('raidChkYT1'); if (cY1) cY1.checked = saved ? !!saved.yt1 : false;
+        const cY2 = document.getElementById('raidChkYT2'); if (cY2) cY2.checked = saved ? !!saved.yt2 : false;
+        const cSt = document.getElementById('raidOpenYtStudio'); if (cSt && saved && saved.studio !== undefined) cSt.checked = !!saved.studio;
+        renderRecentRaidChips();
+        const mp = JSON.parse(localStorage.getItem('obsRaidMsgPref') || 'null');
+        const mInp = document.getElementById('raidCustomMsgInp'); if (mInp) mInp.value = (mp && mp.msg) ? mp.msg : '\ud83d\ude80 RAID! Show some love to @{{target}}!';
+        const aChk = document.getElementById('raidAutoPostMsg'); if (aChk && mp) aChk.checked = !!mp.auto;
         const inp = document.getElementById('raidTargetInp'); if (inp) inp.focus();
       }}
     }}
@@ -3967,10 +4114,23 @@ def build_dock_page(show_act=True):
         yt2: !!document.getElementById('raidChkYT2')?.checked
       }};
       const open_yt_studio = !!document.getElementById('raidOpenYtStudio')?.checked;
+      try {{ localStorage.setItem('obsRaidTargets', JSON.stringify(Object.assign({{studio: open_yt_studio}}, targets))); }} catch(e){{}}
       const res = await (await fetch('/multi_raid', {{method:'POST', body:JSON.stringify({{target, targets, open_yt_studio}})}})).json();
       const msg = document.getElementById('raidMenuMsg');
       if (msg) {{ msg.textContent = res.ok ? ('Sent: ' + (res.results || []).join(', ')) : 'No active target'; setTimeout(() => {{ msg.textContent = ''; }}, 3000); }}
-      if (res.ok && inp) inp.value = '';
+      if (res.ok) {{
+        const cleanT = (target.endsWith('/') ? target.slice(0, -1) : target).split('/').pop().replace(/^@/, '');
+        if (targets.tw) {{
+          startRaidCountdown('to ' + cleanT + '!');
+          if (!window._recentRaidsCache.some(x => x.toLowerCase() === cleanT.toLowerCase())) window._recentRaidsCache = [cleanT, ...window._recentRaidsCache].slice(0, 6);
+          if (document.getElementById('raidAutoPostMsg')?.checked) {{
+            const tpl = document.getElementById('raidCustomMsgInp')?.value || '\ud83d\ude80 RAID! Show some love to @{{target}}!';
+            fetch('/send', {{method:'POST', body:JSON.stringify({{text: tpl.split('{{' + 'target' + '}}').join(cleanT), tw:true}})}});
+          }}
+        }}
+        if (inp) inp.value = '';
+        toggleRaidMenu();
+      }}
     }}
     async function endYtStreams(slots) {{
       const lbl = slots.length > 1 ? 'BOTH YouTube streams (Horizontal & Vertical)' : (slots[0] === 'yt1' ? 'YouTube Horizontal stream' : 'YouTube Vertical stream');
@@ -3982,27 +4142,28 @@ def build_dock_page(show_act=True):
     function promptRaidBar() {{ toggleRaidMenu(); }}
     async function raidNow() {{
       if (!raidTargetName) return;
-      await fetch('/send', {{method:'POST', body:JSON.stringify({{text:'/raid ' + raidTargetName, tw:true}})}});
-      finishRaidPill();
+      await fetch('/open_tw_raid', {{method:'POST', body:JSON.stringify({{target: raidTargetName}})}});
     }}
     function resetRaidPillIdle() {{
       const pill = document.getElementById('raidBarPill'), txtEl = document.getElementById('raidBarTxt'), nBtn = document.getElementById('raidBarNow'), cBtn = document.getElementById('raidBarCancel');
       if (!pill) return;
       pill.classList.remove('active', 'sent');
       if (txtEl) txtEl.textContent = '\ud83d\ude80 RAID';
-      if (nBtn) nBtn.style.display = 'none';
+      if (nBtn) {{ nBtn.style.display = 'none'; nBtn.disabled = true; nBtn.classList.remove('ready'); }}
       if (cBtn) cBtn.style.display = 'none';
     }}
     function startRaidCountdown(txt) {{
-      const m = String(txt || '').match(/to\s+([^!]+)/i);
-      raidTargetName = m ? m[1].trim() : 'Channel';
+      const m = String(txt || '').match(/to\s+([^!(]+)/i);
+      const parsedName = m ? m[1].trim() : 'Channel';
+      if (raidEndAt > Math.floor(Date.now() / 1000) + 75 && raidTargetName.toLowerCase() === parsedName.toLowerCase()) return;
+      raidTargetName = parsedName;
       raidEndAt = Math.floor(Date.now() / 1000) + 90;
       const pill = document.getElementById('raidBarPill'), nBtn = document.getElementById('raidBarNow'), cBtn = document.getElementById('raidBarCancel');
       if (!pill) return;
       if (raidHideTo) clearTimeout(raidHideTo);
       pill.classList.remove('sent');
       pill.classList.add('active');
-      if (nBtn) nBtn.style.display = '';
+      if (nBtn) {{ nBtn.style.display = ''; nBtn.disabled = true; nBtn.classList.remove('ready'); }}
       if (cBtn) cBtn.style.display = '';
       updateRaidPill();
       if (raidTickInt) clearInterval(raidTickInt);
@@ -4016,16 +4177,21 @@ def build_dock_page(show_act=True):
       pill.classList.remove('active');
       pill.classList.add('sent');
       if (txtEl) txtEl.textContent = '\ud83d\ude80 Raid Sent!';
-      if (nBtn) nBtn.style.display = 'none';
+      if (nBtn) {{ nBtn.style.display = 'none'; nBtn.disabled = true; nBtn.classList.remove('ready'); }}
       if (cBtn) cBtn.style.display = 'none';
       if (raidHideTo) clearTimeout(raidHideTo);
       raidHideTo = setTimeout(resetRaidPillIdle, 5000);
     }}
     function updateRaidPill() {{
-      const txtEl = document.getElementById('raidBarTxt');
+      const txtEl = document.getElementById('raidBarTxt'), nBtn = document.getElementById('raidBarNow');
       const rem = raidEndAt - Math.floor(Date.now() / 1000);
       if (rem > 0) {{
         if (txtEl) txtEl.textContent = `\ud83d\ude80 Raiding ${{raidTargetName}} (${{rem}}s)`;
+        if (nBtn) {{
+          const ready = rem <= 60;
+          nBtn.disabled = !ready;
+          nBtn.classList.toggle('ready', ready);
+        }}
       }} else {{
         finishRaidPill();
       }}
@@ -4038,6 +4204,149 @@ def build_dock_page(show_act=True):
       el.style.display = 'flex';
       if (raidToastTimer) clearTimeout(raidToastTimer);
       raidToastTimer = setTimeout(() => {{ el.style.display = 'none'; }}, 15000);
+    }}
+    window._userNotesCache = {{}};
+    window._recentRaidsCache = [];
+    (async function loadExtrasCache() {{
+      try {{
+        const c = await (await fetch('/config')).json();
+        window._userNotesCache = c.user_notes || {{}};
+        window._recentRaidsCache = c.recent_raids || [];
+      }} catch(e){{}}
+    }})();
+    async function saveUserNote(login) {{
+      const clean = String(login || '').toLowerCase().replace(/^@/, '');
+      const val = (document.getElementById('ucNoteInp')?.value || '').trim();
+      window._userNotesCache[clean] = val;
+      await fetch('/user_note', {{method:'POST', body:JSON.stringify({{login: clean, note: val}})}});
+    }}
+    let activeChatFilter = 'all';
+    function msgMatchesChatFilter(el) {{
+      if (activeChatFilter === 'all') return true;
+      if (activeChatFilter === 'mentions') return el.classList.contains('mention-row');
+      if (activeChatFilter === 'first') return el.classList.contains('first-row') || el.classList.contains('raider-row');
+      if (activeChatFilter === 'staff') return el.dataset.staff === '1';
+      return true;
+    }}
+    function setChatFilter(mode) {{
+      activeChatFilter = mode;
+      ['All','Mentions','First','Staff'].forEach(k => {{
+        const b = document.getElementById('cf' + k);
+        if (b) b.classList.toggle('active', k.toLowerCase() === mode);
+      }});
+      document.querySelectorAll('#feed .msg').forEach(el => {{
+        el.style.display = msgMatchesChatFilter(el) ? '' : 'none';
+      }});
+      jumpBottom();
+    }}
+    function quickMarker() {{
+      const note = prompt('Stream marker note (optional):', '');
+      if (note === null) return;
+      fetch('/send', {{method:'POST', body:JSON.stringify({{text: ('/marker ' + note).trim(), tw:true}})}});
+    }}
+    async function quickClip() {{
+      const btn = document.getElementById('btnClip');
+      if (btn) btn.style.opacity = '0.5';
+      try {{
+        const res = await (await fetch('/quick_clip', {{method:'POST', body:'{{}}'}})).json();
+        if (res.ok && res.url) navigator.clipboard.writeText(res.url).catch(()=>{{}});
+      }} catch(e){{}}
+      if (btn) btn.style.opacity = '1';
+    }}
+    function switchPPTab(tab) {{
+      document.getElementById('tabPPPoll')?.classList.toggle('active', tab === 'poll');
+      document.getElementById('tabPPPred')?.classList.toggle('active', tab === 'pred');
+      const p1 = document.getElementById('panePPPoll'), p2 = document.getElementById('panePPPred');
+      if (p1) p1.style.display = tab === 'poll' ? 'flex' : 'none';
+      if (p2) p2.style.display = tab === 'pred' ? 'flex' : 'none';
+    }}
+    async function togglePollMenu() {{
+      closePopups('pollMenu');
+      const m = document.getElementById('pollMenu'); if (!m) return;
+      const open = m.style.display === 'block';
+      m.style.display = open ? 'none' : 'block';
+      if (!open) refreshActivePP();
+    }}
+    async function refreshActivePP() {{
+      const box = document.getElementById('activePPBox'); if (!box) return;
+      try {{
+        const d = await (await fetch('/poll_pred')).json();
+        let h = '';
+        if (d.poll) {{
+          h += `<div class="cust-sec"><span class="cust-sec-title">Active Poll: ${{escHtml(d.poll.title)}}</span><button type="button" class="disc-btn" style="width:100%;" onclick="endPollOrPred('poll','end','${{escJs(d.poll.id)}}')">End Poll Now</button></div>`;
+        }}
+        if (d.prediction) {{
+          const outs = (d.prediction.outcomes || []).map(o => `<button type="button" style="flex:1;font-size:9.5px;padding:3px;" onclick="endPollOrPred('prediction','resolve','${{escJs(d.prediction.id)}}','${{escJs(o.id)}}')">Win: ${{escHtml(o.title)}}</button>`).join('');
+          h += `<div class="cust-sec"><span class="cust-sec-title">Prediction (${{escHtml(d.prediction.status)}}): ${{escHtml(d.prediction.title)}}</span><div style="display:flex;gap:4px;">${{d.prediction.status==='ACTIVE'?`<button type="button" style="font-size:9.5px;padding:3px;" onclick="endPollOrPred('prediction','lock','${{escJs(d.prediction.id)}}')">Lock</button>`:''}}${{outs}}<button type="button" class="disc-btn" style="font-size:9.5px;padding:3px;" onclick="endPollOrPred('prediction','cancel','${{escJs(d.prediction.id)}}')">Refund</button></div></div>`;
+        }}
+        box.innerHTML = h;
+      }} catch(e){{}}
+    }}
+    async function createPollOrPred(kind) {{
+      const isP = kind === 'poll';
+      const title = document.getElementById(isP ? 'pollTitleInp' : 'predTitleInp')?.value.trim();
+      const choices = isP
+        ? ['pollOpt1','pollOpt2','pollOpt3','pollOpt4'].map(id => document.getElementById(id)?.value.trim()).filter(Boolean)
+        : ['predOpt1','predOpt2'].map(id => document.getElementById(id)?.value.trim()).filter(Boolean);
+      const duration = Number(document.getElementById(isP ? 'pollDurSel' : 'predDurSel')?.value || 60);
+      if (!title || choices.length < 2) return;
+      const res = await (await fetch('/poll_pred', {{method:'POST', body:JSON.stringify({{kind, action:'create', title, choices, duration}})}})).json();
+      if (res.ok) {{
+        document.getElementById(isP ? 'pollTitleInp' : 'predTitleInp').value = '';
+        refreshActivePP();
+      }}
+    }}
+    async function endPollOrPred(kind, action, id, outcome_id='') {{
+      await fetch('/poll_pred', {{method:'POST', body:JSON.stringify({{kind, action, id, outcome_id}})}});
+      refreshActivePP();
+    }}
+    let raidCheckTimer = null;
+    function renderRecentRaidChips() {{
+      const box = document.getElementById('recentRaidsBox'); if (!box) return;
+      const list = window._recentRaidsCache || [];
+      box.innerHTML = list.map(ch => `<span class="rchip" onclick="pickRecentRaid('${{escJs(ch)}}')">${{escHtml(ch)}} <span style="color:#f87171;" onclick="event.stopPropagation();removeRecentRaid('${{escJs(ch)}}')">&times;</span></span>`).join('');
+    }}
+    function pickRecentRaid(ch) {{
+      const inp = document.getElementById('raidTargetInp');
+      if (inp) {{ inp.value = ch; onRaidTargetInput(); }}
+    }}
+    async function removeRecentRaid(ch) {{
+      const res = await (await fetch('/recent_raids', {{method:'POST', body:JSON.stringify({{remove: ch}})}})).json();
+      window._recentRaidsCache = res.recent_raids || [];
+      renderRecentRaidChips();
+    }}
+    function saveRaidMsgPref() {{
+      try {{
+        localStorage.setItem('obsRaidMsgPref', JSON.stringify({{
+          msg: document.getElementById('raidCustomMsgInp')?.value || '',
+          auto: !!document.getElementById('raidAutoPostMsg')?.checked
+        }}));
+      }} catch(e){{}}
+    }}
+    function copyRaidMsg() {{
+      const rawT = (document.getElementById('raidTargetInp')?.value || raidTargetName || 'Streamer').trim().replace(/^@/, '');
+      const tpl = document.getElementById('raidCustomMsgInp')?.value || '\ud83d\ude80 RAID! Show some love to @{{target}}!';
+      const out = tpl.split('{{' + 'target' + '}}').join(rawT);
+      navigator.clipboard.writeText(out).catch(()=>{{}});
+      const m = document.getElementById('raidMenuMsg');
+      if (m) {{ m.textContent = 'Raid msg copied!'; setTimeout(() => {{ m.textContent = ''; }}, 2500); }}
+    }}
+    function onRaidTargetInput() {{
+      if (raidCheckTimer) clearTimeout(raidCheckTimer);
+      const raw = (document.getElementById('raidTargetInp')?.value || '').trim();
+      const st = document.getElementById('raidTargetStatus');
+      if (!raw) {{ if (st) {{ st.style.color = '#a1a1aa'; st.textContent = 'Type a Twitch username to check LIVE status...'; }} return; }}
+      const clean = (raw.endsWith('/') ? raw.slice(0, -1) : raw).split('/').pop().replace(/^@/, '');
+      if (st) {{ st.style.color = '#a1a1aa'; st.textContent = 'Checking ' + clean + '...'; }}
+      raidCheckTimer = setTimeout(async () => {{
+        try {{
+          const info = await (await fetch('/check_raid_target?login=' + encodeURIComponent(clean))).json();
+          if (!st) return;
+          if (!info.found) {{ st.style.color = '#fca5a5'; st.textContent = '\u26a0\ufe0f Twitch user not found'; }}
+          else if (info.live) {{ st.style.color = '#86efac'; st.textContent = `\ud83d\udfe2 LIVE \u2022 ${{info.game}} (${{info.viewers}} viewers) \u2014 ${{info.title}}`; }}
+          else {{ st.style.color = '#fcd34d'; st.textContent = `\ud83d\udd34 ${{info.display_name || clean}} is currently Offline`; }}
+        }} catch(e){{}}
+      }}, 380);
     }}
     async function cancelRaid() {{
       await fetch('/send', {{method:'POST', body:JSON.stringify({{text:'/unraid', tw:true}})}});
@@ -4252,7 +4561,7 @@ def build_dock_page(show_act=True):
         ['SPTOP1','spTop1'],['SPTOP2','spTop2'],['SPST1','spSt1'],['SPST2','spSt2'],
         ['SPBOT1','spBot1'],['SPBOT2','spBot2'],['SPINP1','spInp1'],['SPINP2','spInp2'],
         ['AUTO','autoYtBtn'],['SWAP','swapYtBtn'],['MERGE','mergeYtBtn'],
-        ['CP','btnCP'],['EM','btnEm'],['TLS','btnTools'],
+        ['CP','btnCP'],['EM','btnEm'],['TLS','btnTools'],['MRK','btnMarker'],['CLP','btnClip'],['POL','btnPoll'],
         ['SHD','modeShield'],['SLW','modeSlow'],['EMO','modeEmote'],['SUB','modeSub'],['CLR','btnClearChat'],
         ['SENDGRP','sendGroup'],['INPBOX','replyText'],['CHATBTN','btnSendChat'],['SCRBTN','btnScrollLock']
       ];
@@ -4291,6 +4600,14 @@ def build_dock_page(show_act=True):
       const m = document.getElementById('testMenu');
       if (m) m.style.display = m.style.display === 'block' ? 'none' : 'block';
     }}
+    function switchToolTab(tab) {{
+      ['mac', 'tts', 'tst'].forEach(k => {{
+        const b = document.getElementById('tabTool' + k.charAt(0).toUpperCase() + k.slice(1));
+        const p = document.getElementById('paneTool' + k.charAt(0).toUpperCase() + k.slice(1));
+        if (b) b.classList.toggle('active', k === tab);
+        if (p) p.style.display = k === tab ? (k === 'tst' ? 'flex' : 'block') : 'none';
+      }});
+    }}
     async function toggleToolsMenu() {{
       closePopups('toolsMenu');
       const m = document.getElementById('toolsMenu'); if (!m) return;
@@ -4303,7 +4620,7 @@ def build_dock_page(show_act=True):
       }}
     }}
     function closePopups(except) {{
-      ['cpMenu', 'emMenu', 'macMenu', 'cmdMenu', 'custMenu', 'testMenu', 'toolsMenu', 'raidMenu'].forEach(id => {{ const el = document.getElementById(id); if (el && id !== except) el.style.display = 'none'; }});
+      ['cpMenu', 'emMenu', 'macMenu', 'cmdMenu', 'custMenu', 'testMenu', 'toolsMenu', 'raidMenu', 'pollMenu'].forEach(id => {{ const el = document.getElementById(id); if (el && id !== except) el.style.display = 'none'; }});
     }}
     function renderCpTabs() {{
       const tabs = [];
@@ -4468,6 +4785,7 @@ def build_dock_page(show_act=True):
       sentHistory.unshift(txt);
       if (sentHistory.length > 30) sentHistory.pop();
       histIdx = -1;
+      if (/^\/raid\s+\S+/i.test(txt)) {{ startRaidCountdown('to ' + txt.split(/\s+/)[1].replace(/^@/, '') + '!'); }}
       const tgts = getActiveTargets();
       fetch('/send', {{method:'POST',body:JSON.stringify(Object.assign({{text:txt, reply_id:replyParentId, reply_user:replyParentUser}}, tgts))}});
       inp.value = '';
@@ -4513,7 +4831,8 @@ def build_dock_page(show_act=True):
           if (emp0 && payload.activities) emp0.textContent = `Loaded ${{payload.activities.length}} event(s)...`;
           for (const a of payload.activities) if (a.id > lastActId) {{
             lastActId = a.id; const e = document.getElementById('actEmpty'); if (e) e.remove();
-            if (a.id >= pageBootMs && a.badge === 'OUTGOING RAID') showRaidPopup(a.detail);
+            if (!initialActLoad && a.badge === 'OUTGOING RAID') showRaidPopup(a.detail);
+            if (!initialActLoad && (a.badge === 'RAID BLOCKED' || a.badge === 'RAID OFFLINE' || a.badge === 'RAID ERROR')) {{ if (raidTickInt) {{ clearInterval(raidTickInt); raidTickInt = null; }} raidEndAt = 0; resetRaidPillIdle(); }}
             const r = document.createElement('div'); r.className = 'act-row'; r.dataset.cat = actCategory(a.badge); r.dataset.atype = actTypeKey(a.badge); r.dataset.plat = a.platform || 'TW'; r.title = `${{a.user}}: ${{a.detail}}`;
             r.innerHTML = `${{PLATFORMS[a.platform]||''}}<span class="act-badge" style="background:${{safeColor(a.color)}}">${{a.badge}}</span><strong>${{escHtml(a.user)}}</strong><span style="color:#d4d4d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{escHtml(a.detail)}}</span><span class="act-time">${{a.time}}</span><button class="rep-btn" title="Replay alert & bot trigger" onclick="replayAct(${{a.id}})">↻</button>`;
             actFeed.prepend(r);
@@ -4536,6 +4855,8 @@ def build_dock_page(show_act=True):
           if (m.is_mention) playMentionChime();
           const div = document.createElement('div'), isHost = (m.roles||[]).includes('host');
           div.dataset.mid = m.id;
+          if ((m.roles||[]).some(r => ['host','mod','vip'].includes(r))) div.dataset.staff = '1';
+          if (!msgMatchesChatFilter(div)) div.style.display = 'none';
           div.title = 'Double-click to copy message';
           div.ondblclick = () => {{ navigator.clipboard.writeText(m.text || '').catch(() => {{}}); }};
           if (!m.is_alert && !m.is_system) {{
@@ -4729,19 +5050,27 @@ def build_dock_page(show_act=True):
 
 </body></html>"""
 OVERLAY_VERT_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
-  html, body {{ margin:0; padding:0; background:transparent!important; overflow:hidden; font-family:sans-serif; font-size:15px; width:100%; height:100vh; display:flex; flex-direction:column; justify-content:flex-end; align-items:stretch; text-align:left; }}
-  #feed {{ display:flex; flex-direction:column; gap:4px; padding:6px 8px; width:100%; box-sizing:border-box; overflow:hidden; }}
-  @keyframes msgIn {{ from {{ opacity:0; transform:translateY(8px); }} to {{ opacity:1; transform:translateY(0); }} }}
-  .msg {{ background:rgba(18,18,22,0.78); padding:4px 8px; border-radius:5px; line-height:1.35; word-wrap:break-word; color:#fff; text-shadow:1px 1px 2px rgba(0,0,0,0.9); text-align:left; animation:msgIn 0.18s ease-out; transition:opacity 0.6s ease; }}
+  html, body {{ margin:0; padding:0; background:transparent!important; overflow:hidden; font-family:sans-serif; font-size:15px; width:100%; height:100vh; }}
+  #feed {{ position:fixed; bottom:0; left:0; right:0; display:flex; flex-direction:column; gap:4px; padding:6px 8px; width:100%; box-sizing:border-box; }}
+  .msg {{ background:rgba(18,18,22,0.78); padding:4px 8px; border-radius:5px; line-height:1.35; word-wrap:break-word; color:#fff; text-shadow:1px 1px 2px rgba(0,0,0,0.9); text-align:left; transition:opacity 0.6s ease; }}
   .msg.first-msg {{ border-left:3px solid #14b8a6; }}
   .msg.raider-msg {{ border-left:3px solid #10b981; }}
-</style></head><body><div id="feed"></div><script>
+</style></head><body><div id="feed"></div><canvas id="keepAlive" width="1" height="1" style="position:fixed;top:0;left:0;opacity:0.01;pointer-events:none;"></canvas><script>
   const QS = new URLSearchParams(location.search);
   const CUSTOM_FONT = Number(QS.get('font') || 0);
   const FADE_SEC = Number(QS.get('fade') || 0);
   const HIDE_PLATS = new Set((QS.get('hide') || '').toUpperCase().split(',').filter(Boolean));
   if (CUSTOM_FONT > 0) document.body.style.fontSize = CUSTOM_FONT + 'px';
-  let lastMsgId = 0, lastRev = 0;
+  let lastMsgId = 0, lastRev = 0, lastBoot = 0, busy = false, lastPoll = 0;
+  const ctx = document.getElementById('keepAlive').getContext('2d');
+  let frameTick = 0;
+  function keepAwake() {{
+    frameTick = (frameTick + 1) & 1;
+    ctx.clearRect(0, 0, 1, 1);
+    if (frameTick) ctx.fillRect(0, 0, 1, 1);
+    if (!busy && (Date.now() - lastPoll >= 400)) pollVert();
+    requestAnimationFrame(keepAwake);
+  }}
   if (FADE_SEC > 0) {{
     setInterval(() => {{
       const now = Date.now();
@@ -4755,25 +5084,36 @@ OVERLAY_VERT_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
     }}, 1000);
   }}
   async function pollVert() {{
+    if (busy) return;
+    busy = true;
+    lastPoll = Date.now();
     try {{
-      const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=900000000000000&rev=${{lastRev}}`)).json();
-      if (payload.noop) {{ setTimeout(pollVert, 850); return; }}
-      if (payload.rev) lastRev = payload.rev;
-      const feed = document.getElementById('feed'), delSet = new Set(payload.deleted || []);
-      document.querySelectorAll('.msg[data-mid]').forEach(el => {{ if (delSet.has(Number(el.dataset.mid))) el.remove(); }});
-      for (const m of payload.messages) if (m.id > lastMsgId) {{
-        lastMsgId = m.id; if (m.is_alert || m.is_automod || m.is_system || m.is_bot || delSet.has(m.id) || HIDE_PLATS.has(m.platform)) continue;
-        const div = document.createElement('div');
-        div.className = 'msg' + (m.is_raider ? ' raider-msg' : (m.is_first ? ' first-msg' : ''));
-        div.dataset.mid = m.id;
-        if (FADE_SEC > 0) div.dataset.exp = String(Date.now() + FADE_SEC * 1000);
-        div.innerHTML = `${{badgePrefix(m)}}<span class="user" style="color:${{safeColor(m.name_color)}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span>`;
-        feed.appendChild(div); while (feed.children.length > 30) feed.removeChild(feed.firstChild);
+      const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=900000000000000&rev=${{lastRev}}&_=${{Date.now()}}`)).json();
+      if (payload.boot_id) {{
+        if (lastBoot && lastBoot !== payload.boot_id) {{ lastMsgId = 0; lastRev = 0; }}
+        lastBoot = payload.boot_id;
+      }}
+      if (!payload.noop) {{
+        if (payload.rev) lastRev = payload.rev;
+        const feed = document.getElementById('feed'), delSet = new Set(payload.deleted || []);
+        document.querySelectorAll('.msg[data-mid]').forEach(el => {{ if (delSet.has(Number(el.dataset.mid))) el.remove(); }});
+        for (const m of payload.messages) if (m.id > lastMsgId) {{
+          lastMsgId = m.id;
+          if (m.is_alert || m.is_automod || m.is_system || m.is_bot || delSet.has(m.id) || HIDE_PLATS.has(m.platform)) continue;
+          const div = document.createElement('div');
+          div.className = 'msg' + (m.is_raider ? ' raider-msg' : (m.is_first ? ' first-msg' : ''));
+          div.dataset.mid = m.id;
+          if (FADE_SEC > 0) div.dataset.exp = String(Date.now() + FADE_SEC * 1000);
+          div.innerHTML = `${{badgePrefix(m)}}<span class="user" style="color:${{safeColor(m.name_color)}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span>`;
+          feed.appendChild(div);
+          while (feed.children.length > 30) feed.removeChild(feed.firstChild);
+        }}
       }}
     }} catch (e) {{}}
-    setTimeout(pollVert, 850);
+    busy = false;
   }}
   pollVert();
+  requestAnimationFrame(keepAwake);
 </script></body></html>"""
 
 OVERLAY_HORIZ_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
@@ -4788,7 +5128,7 @@ OVERLAY_HORIZ_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
   const IDLE_HIDE_MS = Number(QS.get('idle') || 150) * 1000;
   const HIDE_PLATS = new Set((QS.get('hide') || '').toUpperCase().split(',').filter(Boolean));
   if (CUSTOM_FONT > 0) document.body.style.fontSize = CUSTOM_FONT + 'px';
-  let lastMsgId = 0, lastRev = 0, recentMsgs = [], posX = null, lastTime = null, lastChatActivity = 0;
+  let lastMsgId = 0, lastRev = 0, lastBoot = 0, recentMsgs = [], posX = null, lastTime = null, lastChatActivity = 0;
   function renderItem(m) {{ return `<span class="hmsg">${{badgePrefix(m)}}<span class="user" style="color:${{safeColor(m.name_color)}}">${{escHtml(m.user)}}:</span><span>${{renderRich(m)}}</span></span><span class="sep">&bull;</span>`; }}
   function rebuild(resetToStart) {{
     const bar = document.getElementById('bar'), track = document.getElementById('track');
@@ -4821,8 +5161,12 @@ OVERLAY_HORIZ_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
   requestAnimationFrame(animate);
   async function pollHoriz() {{
     try {{
-      const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=900000000000000&rev=${{lastRev}}`)).json();
-      if (payload.noop) {{ setTimeout(pollHoriz, 850); return; }}
+      const payload = await (await fetch(`/state?since=${{lastMsgId}}&act_since=900000000000000&rev=${{lastRev}}`, {{cache:'no-store'}})).json();
+      if (payload.boot_id) {{
+        if (lastBoot && lastBoot !== payload.boot_id) {{ lastMsgId = 0; lastRev = 0; }}
+        lastBoot = payload.boot_id;
+      }}
+      if (payload.noop) {{ setTimeout(pollHoriz, 450); return; }}
       if (payload.rev) lastRev = payload.rev;
       const delSet = new Set(payload.deleted || []);
       const beforeLen = recentMsgs.length;
@@ -4833,13 +5177,13 @@ OVERLAY_HORIZ_PAGE = rf"""<!DOCTYPE html><html><head>{SHARED_ASSETS}<style>
         lastMsgId = m.id;
         if (m.is_alert || m.is_automod || m.is_system || m.is_bot || delSet.has(m.id) || HIDE_PLATS.has(m.platform)) continue;
         recentMsgs.push(m);
-        if (recentMsgs.length > 6) recentMsgs.shift();
+        if (recentMsgs.length > 10) recentMsgs.shift();
         lastChatActivity = Date.now();
         changed = true;
       }}
       if (changed) rebuild(wasEmpty);
     }} catch (e) {{}}
-    setTimeout(pollHoriz, 850);
+    setTimeout(pollHoriz, 450);
   }}
   pollHoriz();
 </script></body></html>"""
@@ -4970,6 +5314,7 @@ class Handler(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         super().end_headers()
     def _valid_local_host(self):
         h = self.headers.get("Host", "")
@@ -5021,6 +5366,39 @@ class Handler(BaseHTTPRequestHandler):
             force = qs.get("force", ["0"])[0] == "1"
             self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
             self.wfile.write(json.dumps(check_for_updates(force=force)).encode("utf-8"))
+        elif path == "/check_raid_target":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_q = re.sub(r"[^a-zA-Z0-9_]", "", qs.get("login", [""])[0]).lower()
+            out_info = {"found": False, "live": False, "login": raw_q}
+            if raw_q and tw_auth.get("user_id"):
+                u = lookup_twitch_user(raw_q)
+                if u:
+                    out_info["found"] = True
+                    out_info["display_name"] = u.get("display_name", raw_q)
+                    st_res = twitch_helix("GET", "streams", {"user_id": u["id"]}, return_json=True, silent=True)
+                    st_list = (st_res or {}).get("data") or []
+                    if st_list:
+                        st = st_list[0]
+                        out_info["live"] = True
+                        out_info["game"] = st.get("game_name") or "Just Chatting"
+                        out_info["viewers"] = int(st.get("viewer_count") or 0)
+                        out_info["title"] = str(st.get("title") or "")[:90]
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps(out_info).encode("utf-8"))
+        elif path == "/poll_pred":
+            bid = tw_auth.get("user_id")
+            poll_obj, pred_obj = None, None
+            if bid:
+                p_res = twitch_helix("GET", "polls", {"broadcaster_id": bid, "first": 1}, return_json=True, silent=True)
+                p_list = (p_res or {}).get("data") or []
+                if p_list and p_list[0].get("status") == "ACTIVE":
+                    poll_obj = p_list[0]
+                pr_res = twitch_helix("GET", "predictions", {"broadcaster_id": bid, "first": 1}, return_json=True, silent=True)
+                pr_list = (pr_res or {}).get("data") or []
+                if pr_list and pr_list[0].get("status") in ("ACTIVE", "LOCKED"):
+                    pred_obj = pr_list[0]
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"poll": poll_obj, "prediction": pred_obj}).encode("utf-8"))
         elif path == "/config":
             safe_cfg = {
                 "twitch_channel": runtime_cfg["twitch_channel"],
@@ -5036,7 +5414,9 @@ class Handler(BaseHTTPRequestHandler):
                 "save_error_log": bool(runtime_cfg.get("save_error_log")),
                 "raid_cross_msg": runtime_cfg["raid_cross_msg"],
                 "yt1": active_yt["yt1"]["vid"] or runtime_cfg.get("yt1_vid", ""),
-                "yt2": active_yt["yt2"]["vid"] or runtime_cfg.get("yt2_vid", "")
+                "yt2": active_yt["yt2"]["vid"] or runtime_cfg.get("yt2_vid", ""),
+                "user_notes": runtime_cfg.get("user_notes") or {},
+                "recent_raids": runtime_cfg.get("recent_raids") or []
             }
             self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
             self.wfile.write(json.dumps(safe_cfg).encode("utf-8"))
@@ -5161,40 +5541,36 @@ class Handler(BaseHTTPRequestHandler):
             try: pid = int(body.get("id", 0))
             except Exception: pid = 0
             found = None
+            prev_p = None
             with lock:
+                prev_p = dict(pinned_msg) if pinned_msg else None
                 if pid <= 0:
-                    prev_p = dict(pinned_msg) if pinned_msg else None
                     pinned_msg = None
                 else:
                     found = next((dict(m) for m in messages if m.get("id") == pid), None)
                     if found:
                         pinned_msg = found
                 bump_state()
+            bid = tw_auth.get("user_id")
             if pid <= 0:
+                if bid and prev_p and prev_p.get("platform") == "TW":
+                    twitch_helix("DELETE", "chat/pinned_messages", {"broadcaster_id": bid, "moderator_id": bid}, silent=True)
                 add_activity("TW", runtime_cfg["twitch_channel"] or "Stream", "UNPINNED", "Unpinned message.", "#71717a", persist=False, show_in_chat=False)
             elif found:
                 p_user = found.get("user", "Viewer")
                 p_txt = found.get("text", "")
                 p_plat = found.get("platform") or "TW"
-                add_activity(p_plat, p_user, "PINNED", f"Pinned: {p_txt}", "#9147ff", persist=False, show_in_chat=False)
-                pin_line = f"\U0001f4cc PINNED ({p_user}): {p_txt}"
-                bid = tw_auth.get("user_id")
-                if bid and p_plat == "TW":
-                    twitch_helix("POST", "chat/announcements", {"broadcaster_id": bid, "moderator_id": bid}, {"message": pin_line[:500], "color": "purple"}, silent=True)
-                yt = get_yt_client()
-                for slot in ["yt1", "yt2"]:
-                    cid = active_yt[slot]["chat_id"]
-                    if active_yt[slot]["vid"] and yt and cid and p_plat.lower() == slot:
-                        try:
-                            with yt_lock:
-                                yt.liveChatMessages().insert(part="snippet", body={"snippet": {"liveChatId": cid, "type": "textMessageEvent", "textMessageDetails": {"messageText": pin_line[:200]}}}).execute()
-                        except Exception:
-                            pass
-                if p_plat == "KICK" and kick_state.get("token"):
-                    k_pin = {"content": f"/pin {p_txt}"[:500], "type": "bot"}
-                    if kick_state.get("broadcaster_id"):
-                        k_pin["broadcaster_user_id"] = int(kick_state["broadcaster_id"])
-                    kick_api("POST", "chat", body=k_pin, silent=True)
+                p_mid = str(found.get("msg_id") or "").strip()
+                if p_plat == "TW":
+                    if bid and p_mid:
+                        ok_pin = twitch_helix("POST", "chat/pinned_messages", {"broadcaster_id": bid, "moderator_id": bid}, {"message_id": p_mid}, silent=True)
+                        add_activity("TW", p_user, "PINNED" if ok_pin else "PIN ERROR", f"Pinned: {p_txt}" if ok_pin else "Could not pin on Twitch (missing scope or message too old).", "#9147ff" if ok_pin else "#dc2626", persist=False, show_in_chat=False)
+                    else:
+                        add_activity("TW", p_user, "PIN ERROR", "Cannot pin message without a Twitch message ID.", "#dc2626", persist=False, show_in_chat=False)
+                elif p_plat in ("YT1", "YT2"):
+                    add_activity(p_plat, p_user, "PIN (STUDIO)", f"YouTube API does not support remote pin ? pin in YT Studio: {p_txt}", "#d97706", persist=False, show_in_chat=False)
+                elif p_plat == "KICK":
+                    add_activity("KICK", p_user, "PINNED", f"Pinned: {p_txt}", "#16a34a", persist=False, show_in_chat=False)
         elif self.path == "/multi_raid":
             raw_target = re.sub(r"[\r\n]+", " ", str(body.get("target") or "")).strip()
             tgts = body.get("targets") or {}
@@ -5262,6 +5638,95 @@ class Handler(BaseHTTPRequestHandler):
                 save_runtime_config()
             self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
             self.wfile.write(json.dumps({"ok": bool(ended), "ended": ended}).encode("utf-8"))
+            return
+        elif self.path == "/open_tw_raid":
+            ch = runtime_cfg.get("twitch_channel") or ""
+            tgt = re.sub(r"[^a-zA-Z0-9_]", "", str(body.get("target") or "")).strip()
+            urls = []
+            if ch and re.fullmatch(r"[a-zA-Z0-9_]{2,30}", ch):
+                urls.append(urllib.parse.urlunparse(("https", "dashboard.twitch.tv", f"/u/{ch}/stream-manager", "", "", "")))
+            if tgt and re.fullmatch(r"[a-zA-Z0-9_]{2,30}", tgt):
+                urls.append(urllib.parse.urlunparse(("https", "www.twitch.tv", f"/{tgt}", "", "", "")))
+            def _open_compact_popups(u_list):
+                browser_exe = shutil.which("chrome") or shutil.which("msedge")
+                for idx, u in enumerate(u_list):
+                    if browser_exe:
+                        try:
+                            subprocess.Popen([browser_exe, f"--app={u}", f"--window-size=470,700", f"--window-position={120 + idx * 490},90"])
+                            continue
+                        except Exception:
+                            pass
+                    webbrowser.open(u)
+            if urls:
+                threading.Thread(target=_open_compact_popups, args=(urls,), daemon=True).start()
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+            return
+        elif self.path == "/quick_clip":
+            bid = tw_auth.get("user_id")
+            clip_url = ""
+            if bid:
+                c_res = twitch_helix("POST", "clips", {"broadcaster_id": bid}, return_json=True, silent=True)
+                c_list = (c_res or {}).get("data") or []
+                if c_list and c_list[0].get("id"):
+                    clip_url = urllib.parse.urlunparse(("https", "clips.twitch.tv", f"/{c_list[0]['id']}", "", "", ""))
+                    add_activity("TW", runtime_cfg["twitch_channel"] or "Stream", "CLIP CREATED", f"Created clip: {clip_url}", "#9147ff", persist=False, show_in_chat=True)
+                else:
+                    add_msg("TW", "#9147ff", "Clip Error", "Could not create clip (stream must be live with clips:edit scope).", is_system=True)
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"ok": bool(clip_url), "url": clip_url}).encode("utf-8"))
+            return
+        elif self.path == "/poll_pred":
+            bid = tw_auth.get("user_id")
+            kind = str(body.get("kind") or "poll")
+            act = str(body.get("action") or "create")
+            ok_pp = False
+            if bid:
+                if kind == "poll":
+                    if act == "create":
+                        title = str(body.get("title") or "").strip()[:60]
+                        choices = [{"title": str(c).strip()[:25]} for c in (body.get("choices") or []) if str(c).strip()][:5]
+                        dur = max(15, min(1800, int(body.get("duration") or 60)))
+                        if title and len(choices) >= 2:
+                            ok_pp = twitch_helix("POST", "polls", body={"broadcaster_id": bid, "title": title, "choices": choices, "duration": dur})
+                    elif act == "end" and body.get("id"):
+                        ok_pp = twitch_helix("PATCH", "polls", body={"broadcaster_id": bid, "id": str(body["id"]), "status": "TERMINATED"})
+                elif kind == "prediction":
+                    if act == "create":
+                        title = str(body.get("title") or "").strip()[:45]
+                        outcomes = [{"title": str(c).strip()[:25]} for c in (body.get("choices") or []) if str(c).strip()][:2]
+                        dur = max(30, min(1800, int(body.get("duration") or 120)))
+                        if title and len(outcomes) == 2:
+                            ok_pp = twitch_helix("POST", "predictions", body={"broadcaster_id": bid, "title": title, "outcomes": outcomes, "prediction_window": dur})
+                    elif act == "lock" and body.get("id"):
+                        ok_pp = twitch_helix("PATCH", "predictions", body={"broadcaster_id": bid, "id": str(body["id"]), "status": "LOCKED"})
+                    elif act == "resolve" and body.get("id") and body.get("outcome_id"):
+                        ok_pp = twitch_helix("PATCH", "predictions", body={"broadcaster_id": bid, "id": str(body["id"]), "status": "RESOLVED", "winning_outcome_id": str(body["outcome_id"])})
+                    elif act == "cancel" and body.get("id"):
+                        ok_pp = twitch_helix("PATCH", "predictions", body={"broadcaster_id": bid, "id": str(body["id"]), "status": "CANCELED"})
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"ok": bool(ok_pp)}).encode("utf-8"))
+            return
+        elif self.path == "/user_note":
+            ukey = str(body.get("login") or "").strip().lower().lstrip("@")
+            note = str(body.get("note") or "").strip()[:300]
+            if ukey:
+                notes = runtime_cfg.setdefault("user_notes", {})
+                if note:
+                    notes[ukey] = note
+                else:
+                    notes.pop(ukey, None)
+                save_runtime_config()
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+            return
+        elif self.path == "/recent_raids":
+            rem_ch = str(body.get("remove") or "").strip().lower()
+            if rem_ch:
+                runtime_cfg["recent_raids"] = [x for x in runtime_cfg.get("recent_raids", []) if x.lower() != rem_ch]
+                save_runtime_config()
+            self.send_response(200); self.send_header("Content-type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"recent_raids": runtime_cfg.get("recent_raids") or []}).encode("utf-8"))
             return
         elif self.path == "/snooze_ad":
             ok_snz, snz_msg = snooze_twitch_ad()
@@ -5637,6 +6102,10 @@ def run_setup_wizard():
 
 class QuietThreadingHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = True
+
+class QuietThreadingHTTPServerV6(QuietThreadingHTTPServer):
+    address_family = socket.AF_INET6
 
 if __name__ == "__main__":
     run_setup_wizard()
@@ -5663,4 +6132,9 @@ if __name__ == "__main__":
     threading.Thread(target=kick_worker, daemon=True).start()
     threading.Thread(target=start_eventsub_thread, daemon=True).start()
     print("OBS Multi-Chat running at http://localhost:8000")
+    try:
+        srv6 = QuietThreadingHTTPServerV6(("::1", 8000), Handler)
+        threading.Thread(target=srv6.serve_forever, daemon=True).start()
+    except Exception:
+        pass
     QuietThreadingHTTPServer(("127.0.0.1", 8000), Handler).serve_forever()

@@ -1,9 +1,10 @@
-# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio) — v1.2.2
+# Multi-Chat Merger & Stream Control Dock (OBS & Meld Studio) — v1.3.0
 
 Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio or Meld Studio Dock** and **transparent stream overlays**—with zero subscriptions or third-party cloud relays.
 
 ## Table of Contents
 - [Screenshots](#screenshots)
+- [What's New in v1.3.0](#whats-new-in-v130)
 - [What's New in v1.2.2](#whats-new-in-v122)
 - [What's New in v1.2.1](#whats-new-in-v121)
 - [Quick Start & Installation](#quick-start--installation)
@@ -12,6 +13,12 @@ Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Hori
 - [Transparent Stream Overlays](#transparent-stream-overlays)
 - [Full Feature & Customization Reference](#full-feature--customization-reference)
 - [Supported Slash Commands & Troubleshooting](#supported-slash-commands--troubleshooting)
+
+## What's New in v1.3.0
+- **Upgraded Multi-Platform Raid Launcher (`🚀 RAID`):** Live Twitch channel status preview (`🟢 LIVE` / `🔴 Offline`), persistent `RAID BLOCKED` / `RAID OFFLINE` Activity Feed warnings, clickable Recent Raid chips, customizable Raid Message with one-click Copy and optional auto-post, and a 30-second unlocking dual app-window **Raid Now** shortcut.
+- **Twitch Polls, Predictions, VOD Markers & Clips (`📊` / `🚩` / `🎬`):** Launch and resolve Twitch Polls & Predictions, drop VOD markers, and create/copy 30-second Twitch clips directly from the dock.
+- **Instant Chat Filters & Private Viewer Notes:** Filter live chat (`All | @Mentions | First-Time | Mods / VIPs`) in real time and save private notes on any viewer's User Card.
+- **Custom Brand Accent & Highlight Colors (`Settings → Visuals`):** Customize your dock accent color, chat row style (`Classic Striped`, `Rounded Cards`, `Minimal Flat`), and highlight tints for `@Mentions`, `First-Time Chatters`, and `Raiders`.
 
 ## What's New in v1.2.2
 - **Multi-Platform Raid & Stream End Popup (`🚀 RAID`):** Launch raids or shoutouts across **Twitch**, **Kick**, **YouTube Horizontal**, and **YouTube Vertical** from one top-bar button, with live 90s Twitch raid countdown, **Raid Now**, **Cancel**, and one-click **YouTube Studio Live Control Room** tabs for Live Redirect.
