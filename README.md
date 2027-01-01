@@ -3,7 +3,6 @@
 Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Horizontal & Vertical)**, and **Kick** live chats into a customizable **OBS Studio or Meld Studio Dock** and **transparent stream overlays**—with zero subscriptions or third-party cloud relays.
 
 ## Table of Contents
-- [Screenshots](#screenshots)
 - [What's New in v1.3.0](#whats-new-in-v130)
 - [What's New in v1.2.2](#whats-new-in-v122)
 - [What's New in v1.2.1](#whats-new-in-v121)
@@ -47,12 +46,6 @@ Self-hosted local server (`merger.py`) unifying **Twitch**, **Dual YouTube (Hori
 - **Cross-Platform Twitch Raid Notice:** Optionally auto-post customizable raid welcome messages to YouTube and Kick when raided on Twitch.
 - **Expanded Viewer List (`👥`):** Separates active chatters and non-chatters under **TWITCH**, **YOUTUBE (HORIZ)**, **YOUTUBE (VERT)**, **KICK**, and **🤖 BOTS**.
 - **Live Stream Title & Category Updaters:** Update stream titles and categories/games directly inside **Platforms**.
-
-## Screenshots
-![Screenshot 1](Screenshots/Screenshots%20(1).png)
-![Screenshot 2](Screenshots/Screenshots%20(2).png)
-![Screenshot 3](Screenshots/Screenshots.png)
-![Screenshot 4](Screenshots/Screenshots%20(4).png)
 
 ## Quick Start & Installation
 1. **Install Python 3.10+:** Make sure **Add Python to PATH** is checked during installation.
